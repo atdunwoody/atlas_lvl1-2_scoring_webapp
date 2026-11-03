@@ -169,8 +169,8 @@ LIMITING_FACTOR_RISK_MAXIMUM_HELP = (
     "or a share of the BSR's Overall Risk Score."
 )
 OVERALL_RISK_MAXIMUM_HELP = (
-    "Overall Risk Score sums Species Risk Scores in a BSR. The optional "
-    "Double bull trout risk toggle doubles the bull trout species total "
+    "Overall Risk Score sums Species Risk Scores in a BSR. The bull trout "
+    "species total is always doubled "
     "before that sum. Individual Life-Stage Risk Scores retain their original "
     "values. Percentages compare Overall Risk with the highest "
     "Overall Risk Score among included BSRs across both basins. A value of "
@@ -179,8 +179,8 @@ OVERALL_RISK_MAXIMUM_HELP = (
 )
 SPECIES_RISK_MAXIMUM_HELP = (
     "Species Risk Score sums a species' Life-Stage Risk Scores in a BSR. "
-    "The optional Double bull trout risk toggle doubles the resulting bull "
-    "trout species total while retaining original individual life-stage scores. "
+    "The resulting bull trout species total is always doubled while "
+    "retaining original individual life-stage scores. "
     "Percentages compare it with the highest Species Risk Score for the same "
     "species among included BSRs. A value of 100% matches that species' "
     "observed maximum, not a probability of harm."
@@ -754,7 +754,7 @@ The Highest Priority Limiting Factor is the limiting factor with the largest Lim
 
 The aggregate Overall Risk Score is not a direct input to Level 2; Level 2 uses the individual limiting-factor risk scores that also contribute to Overall Risk.
 
-The Overall Risk Score can be calculated equivalently by summing all Life-Stage Risk Scores or all 15 Limiting-Factor Risk Scores:
+Before bull trout weighting, the source Overall Risk Score can be calculated equivalently by summing all Life-Stage Risk Scores or all 15 Limiting-Factor Risk Scores:
 
 $$
 \begin{aligned}
@@ -772,8 +772,8 @@ $$
 \end{aligned}
 $$
 
-The Overall and Species Risk maps include an optional **Double bull trout risk**
-toggle, off by default. When enabled, Bull Trout Species Risk is 2 times the sum
+The Overall and Species Risk maps always apply bull trout doubling.
+Bull Trout Species Risk is 2 times the sum
 of its original Life-Stage Risk Scores. Overall Risk sums the adjusted bull
 trout species total and the original Chinook and Steelhead species totals.
 Individual life-stage scores, limiting-factor scores, their display maxima,
@@ -781,8 +781,8 @@ and highest-priority life-stage and limiting-factor indicators retain their
 original values. Species and overall observed maxima are recalculated, and
 preliminary tiers use adjusted Overall Risk. Species percentages retain a
 separate maximum for each species, so doubling the bull trout species total
-does not change the relative shading of its Species Risk map. With the toggle
-enabled, the overall total includes the additional bull trout species
+does not change the relative shading of its Species Risk map. The overall
+total includes the additional bull trout species
 contribution; the life-stage and limiting-factor charts show the original
 scores. The separate Life Stage Risk map and other app pages retain the source
 scores.
@@ -1445,13 +1445,6 @@ def risk_map_tables(
     bsr[observed_maximum_column("overall_risk_score")] = maximum
     bsr[display_maximum_column("overall_risk_score")] = maximum
     return result
-
-
-def remember_bull_trout_risk_weight() -> None:
-    """Retain the shared toggle setting when its widget is hidden on other views."""
-    st.session_state["double_bull_trout_risk"] = st.session_state[
-        "_double_bull_trout_risk"
-    ]
 
 
 def summarize_overall_limiting_factors(limiting: pd.DataFrame) -> pd.DataFrame:
@@ -3314,37 +3307,22 @@ def render_risk(
         horizontal=True,
         key="risk_map_level",
     )
-    double_bull_trout = False
     if map_level in {"Overall", "Species"}:
-        st.session_state["_double_bull_trout_risk"] = st.session_state.get(
-            "double_bull_trout_risk", False
+        st.caption(
+            "Bull trout Species Risk is multiplied by 2, and Overall Risk "
+            "sums the adjusted species totals. Life-stage and limiting-factor "
+            "scores below retain their original values. Preliminary tiers "
+            "use adjusted Overall Risk."
         )
-        double_bull_trout = st.toggle(
-            "Double bull trout risk",
-            key="_double_bull_trout_risk",
-            on_change=remember_bull_trout_risk_weight,
-            help=(
-                "When on, multiply the summed bull trout Species Risk Score by "
-                "2, then sum species scores for Overall Risk. Individual "
-                "Life-Stage Risk Scores retain their original values. Bull trout has "
-                "two modeled life stages; Chinook and Steelhead each have four. "
-                "The setting is shared by the Overall and Species Risk maps."
-            ),
-        )
-        if double_bull_trout:
+        if map_level == "Species":
             st.caption(
-                "Bull trout Species Risk is multiplied by 2, and Overall Risk "
-                "sums the adjusted species totals. Life-stage and limiting-factor "
-                "scores below retain their original values. Preliminary tiers "
-                "use adjusted Overall Risk."
+                "Species percentages use each species' own observed maximum. "
+                "Doubling the bull trout species total retains its relative map shading."
             )
-            if map_level == "Species":
-                st.caption(
-                    "Species percentages use each species' own observed maximum. "
-                    "Doubling the bull trout species total retains its relative map shading."
-                )
 
-    tables = risk_map_tables(tables, double_bull_trout)
+    tables = risk_map_tables(
+        tables, double_bull_trout=map_level in {"Overall", "Species"}
+    )
     st.session_state["atlas_score_source_tables"] = tables
     # Calculate reference maxima and tiers across both basins before filtering.
     all_bsr = add_preliminary_tiers(add_observed_risk_maximum(tables["bsr"]))
