@@ -225,6 +225,15 @@ ACTION_BENEFIT_DESCRIPTION = (
     "calculated risk within a BSR."
 )
 
+APP_INTRODUCTION = """
+Atlas supports geographic prioritization of habitat restoration. Level 1 maps
+show where habitat degradation poses greater modeled risk to fish populations.
+Level 2 maps show how strongly restoration action types address that risk.
+
+Use the maps to compare BSRs and examine the fish-use, limiting-factor,
+species, and life-stage scores behind each result.
+""".strip()
+
 OVERALL_RISK_INTRODUCTION = """
 **Overall Risk:** The overall risk score is a top-line measure of geographic
 restoration priority when taking a multi-species approach.
@@ -3307,19 +3316,6 @@ def render_risk(
         horizontal=True,
         key="risk_map_level",
     )
-    if map_level in {"Overall", "Species"}:
-        st.caption(
-            "Bull trout Species Risk is multiplied by 2, and Overall Risk "
-            "sums the adjusted species totals. Life-stage and limiting-factor "
-            "scores below retain their original values. Preliminary tiers "
-            "use adjusted Overall Risk."
-        )
-        if map_level == "Species":
-            st.caption(
-                "Species percentages use each species' own observed maximum. "
-                "Doubling the bull trout species total retains its relative map shading."
-            )
-
     tables = risk_map_tables(
         tables, double_bull_trout=map_level in {"Overall", "Species"}
     )
@@ -3460,6 +3456,19 @@ def render_risk(
         scale_description=map_scale_description,
         reference_table=map_reference_table,
     )
+
+    if map_level in {"Overall", "Species"}:
+        st.caption(
+            "Bull trout Species Risk is multiplied by 2, and Overall Risk "
+            "sums the adjusted species totals. Life-stage and limiting-factor "
+            "scores below retain their original values. Preliminary tiers "
+            "use adjusted Overall Risk."
+        )
+        if map_level == "Species":
+            st.caption(
+                "Species percentages use each species' own observed maximum. "
+                "Doubling the bull trout species total retains its relative map shading."
+            )
 
     row = bsr.loc[bsr["bsr"].eq(selected_bsr)].iloc[0]
     metric_columns = st.columns(4)
@@ -4577,6 +4586,7 @@ def main() -> None:
     configure_page()
     st.title("Atlas Integrated Scoring")
     st.caption("Interactive Level 1 risk and Level 2 action-benefit maps")
+    st.markdown(APP_INTRODUCTION)
 
     try:
         score_signature = score_file_signature(str(SCORE_DIR))
