@@ -1054,8 +1054,6 @@ def render_scoring_methodology(tables: dict[str, pd.DataFrame] | None = None) ->
                 on_click="ignore",
                 key="methodology_score_inputs_download",
             )
-        else:
-            st.caption("The scoring CSV archive for this run is unavailable.")
         introduction, inputs_heading, inputs = METHODOLOGY_MARKDOWN.partition("\n## Inputs\n")
         st.markdown(introduction + inputs_heading)
         if SCORING_OVERVIEW_PATH.is_file():
