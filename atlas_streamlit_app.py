@@ -16,7 +16,6 @@ import json
 import os
 import re
 from functools import partial
-from gzip import open as gzip_open
 from hashlib import sha256
 from html import escape
 from io import BytesIO
@@ -33,7 +32,6 @@ import plotly.express as px
 import plotly.graph_objects as go
 import pyogrio
 import streamlit as st
-from shapely.errors import ShapelyError
 from shapely.geometry import LineString
 
 
@@ -60,7 +58,11 @@ USGS_TOPO_TILES = (
     "USGSTopo/MapServer/tile/{z}/{y}/{x}"
 )
 USGS_HYDRO_TILES = USGS_TOPO_TILES.replace("/USGSTopo/", "/USGSHydroCached/")
-NHD_FLOWLINES_PATH = DATA_DIR / "reference" / "nhd_flowlines.geojson.gz"
+BASEMAP_LAYER_IDS = {
+    "Esri Light Gray": "atlas-esri",
+    "USGS National Map": "atlas-usgs",
+    "CARTO Positron": "atlas-carto",
+}
 MapStyle = str | dict[str, Any]
 CC_LEGACY_TO_CURRENT = {
     "CC1": "CC2B",
@@ -726,19 +728,6 @@ def configure_page() -> None:
             z-index: 5;
             width: max-content;
         }
-        div[class*="st-key-atlas_map_toolbar_"] button {
-            width: 2.35rem;
-            min-width: 2.35rem;
-            min-height: 2.35rem;
-            padding: 0.35rem;
-            background: white;
-            color: #334155;
-            box-shadow: 0 1px 4px #172b4d22;
-        }
-        div[class*="st-key-atlas_map_toolbar_"] button p {
-            position: absolute;
-            clip-path: inset(50%);
-        }
         </style>
         """,
         unsafe_allow_html=True,
@@ -1055,17 +1044,6 @@ def scoring_input_archive() -> bytes | None:
 def render_scoring_methodology(tables: dict[str, pd.DataFrame] | None = None) -> None:
     """Render the project-approved scoring explanation from Markdown."""
     archive = scoring_input_archive()
-    st.download_button(
-        "Download scoring input CSVs (ZIP)",
-        data=archive or b"",
-        file_name=INPUT_ZIP_PATH.name,
-        mime="application/zip",
-        on_click="ignore",
-        disabled=archive is None,
-        key="score_inputs_download",
-    )
-    if archive is None:
-        st.caption("The scoring CSV archive for this run is unavailable.")
     with st.expander("How scores are calculated"):
         if archive is not None:
             st.download_button(
@@ -1076,10 +1054,12 @@ def render_scoring_methodology(tables: dict[str, pd.DataFrame] | None = None) ->
                 on_click="ignore",
                 key="methodology_score_inputs_download",
             )
+        else:
+            st.caption("The scoring CSV archive for this run is unavailable.")
         introduction, inputs_heading, inputs = METHODOLOGY_MARKDOWN.partition("\n## Inputs\n")
         st.markdown(introduction + inputs_heading)
         if SCORING_OVERVIEW_PATH.is_file():
-            label = "Download the Atlas scoring overview (XLSX)"
+            label = "Download scoring inputs"
             if st.get_option("server.enableStaticServing"):
                 st.markdown(
                     f'<a href="app/static/{SCORING_OVERVIEW_NAME}" '
@@ -3100,135 +3080,65 @@ def bsr_name_hover(bsr: str) -> str:
     return f"<b>BSR name:</b> {escape(name)}" if name else ""
 
 
-@st.cache_data(show_spinner=False)
-def load_nhd_flowlines() -> dict[str, Any]:
-    with gzip_open(NHD_FLOWLINES_PATH, "rt", encoding="utf-8") as stream:
-        return json.load(stream)
-
-
-@st.cache_data(show_spinner=False)
-def nhd_label_points() -> dict[str, Any]:
-    """Anchor each GNIS name to a representative part of its stream."""
-    longest: dict[str, tuple[float, dict[str, Any]]] = {}
-    for feature in load_nhd_flowlines()["features"]:
-        properties = feature["properties"]
-        name = properties["name"]
-        line = LineString(feature["geometry"]["coordinates"])
-        if name in longest and longest[name][0] >= line.length:
-            continue
-        point = line.interpolate(0.5, normalized=True)
-        longest[name] = (line.length, {
-            "type": "Feature",
-            "geometry": {"type": "Point", "coordinates": [point.x, point.y]},
-            "properties": properties,
-        })
-    return {"type": "FeatureCollection", "features": [feature for _, feature in longest.values()]}
-
-
-def build_map_style(basemap: str, show_nhd: bool) -> MapStyle:
-    """Add the stream overlay and scale-dependent GNIS names to the basemap."""
-    if basemap == "USGS National Map":
-        tiles = USGS_TOPO_TILES
-        max_zoom = 16
-        attribution = "U.S. Geological Survey | The National Map"
-    elif basemap == "CARTO Positron":
-        tiles = f"{CARTO_TILES}?key={quote(CARTO_BASEMAP_KEY, safe='')}"
-        max_zoom = 20
-        attribution = "© OpenStreetMap contributors © CARTO"
-    else:
-        tiles = ESRI_LIGHT_GRAY_TILES
-        max_zoom = 16
-        attribution = "Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community"
-    sources = {
-        "atlas-basemap": {
-            "type": "raster",
-            "tiles": [tiles],
-            "tileSize": 256,
-            "maxzoom": max_zoom,
-            "attribution": attribution,
-        }
+def build_map_style() -> MapStyle:
+    """Keep the Plotly figure stable while the browser changes layer visibility."""
+    tiles = {
+        "atlas-esri": (
+            ESRI_LIGHT_GRAY_TILES, 16,
+            "Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community",
+        ),
+        "atlas-usgs": (USGS_TOPO_TILES, 16, "U.S. Geological Survey | The National Map"),
     }
-    layers = [{"id": "atlas-basemap", "type": "raster", "source": "atlas-basemap"}]
-    if show_nhd:
-        sources["atlas-nhd"] = {
-            "type": "raster", "tiles": [USGS_HYDRO_TILES],
-            "tileSize": 256, "maxzoom": 16, "attribution": "USGS National Hydrography Dataset",
-        }
-        layers.append({"id": "atlas-nhd", "type": "raster", "source": "atlas-nhd"})
-        try:
-            flowlines = load_nhd_flowlines()
-            label_points = nhd_label_points()
-        except (OSError, EOFError, ValueError, TypeError, KeyError, ShapelyError):
-            # The USGS tile overlay also displays stream lines and names.
-            return maplibre_style(sources, layers)
-        sources["atlas-names"] = {"type": "geojson", "data": flowlines}
-        sources["atlas-label-points"] = {"type": "geojson", "data": label_points}
-        layers.extend([
-            {
-                "id": "atlas-named-streams",
-                "type": "line",
-                "source": "atlas-names",
-                "filter": [">=", ["get", "length_km"],
-                           ["step", ["zoom"], 20, 9, 5, 11, 0]],
-                "paint": {
-                    "line-color": "#3a86ac",
-                    "line-opacity": 0.8,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 7, 0.8, 14, 1.6],
-                },
-            },
-            {
-                "id": "atlas-stream-labels",
-                "type": "symbol",
-                "source": "atlas-label-points",
-                "minzoom": 7,
-                "filter": [">=", ["get", "length_km"],
-                           ["step", ["zoom"], 22, 9.5, 9, 11, 2, 12, 0]],
-                "layout": {
-                    "symbol-sort-key": ["-", ["get", "length_km"]],
-                    "text-field": ["get", "name"],
-                    "text-font": ["Open Sans Regular"],
-                    "text-size": 12,
-                    "text-anchor": "bottom",
-                    "text-offset": [0, -0.25],
-                    "text-padding": 4,
-                },
-                "paint": {"text-color": "#155880", "text-halo-color": "#ffffff",
-                          "text-halo-width": 1.4},
-            },
-        ])
-    return maplibre_style(sources, layers)
-
-
-def maplibre_style(sources: dict[str, Any], layers: list[dict[str, Any]]) -> MapStyle:
+    if CARTO_BASEMAP_KEY:
+        tiles["atlas-carto"] = (
+            f"{CARTO_TILES}?key={quote(CARTO_BASEMAP_KEY, safe='')}",
+            20, "© OpenStreetMap contributors © CARTO",
+        )
+    tiles["atlas-nhd"] = (USGS_HYDRO_TILES, 16, "USGS National Hydrography Dataset")
     return {
         "version": 8,
-        "sources": sources,
-        "layers": layers,
+        "sources": {
+            name: {
+                "type": "raster", "tiles": [url], "tileSize": 256,
+                "maxzoom": max_zoom, "attribution": attribution,
+            }
+            for name, (url, max_zoom, attribution) in tiles.items()
+        },
+        "layers": [
+            {
+                "id": name, "type": "raster", "source": name,
+                "layout": {"visibility": "visible" if name == "atlas-esri" else "none"},
+            }
+            for name in tiles
+        ],
         "glyphs": "https://tiles.basemaps.cartocdn.com/fonts/{fontstack}/{range}.pbf",
     }
 
 
-def copy_map_setting(widget_key: str, setting_key: str) -> None:
-    """Keep map settings shared across figures and pages."""
-    st.session_state[setting_key] = st.session_state[widget_key]
+@st.cache_resource
+def map_layer_toolbar() -> Any:
+    """Load the browser controls once for all Atlas maps."""
+    frontend = Path(__file__).parent
+    return st.components.v2.component(
+        "atlas_map_layers",
+        html=(frontend / "atlas_map_layers.html").read_text(encoding="utf-8"),
+        css=(frontend / "atlas_map_layers.css").read_text(encoding="utf-8"),
+        js=(frontend / "atlas_map_layers.js").read_text(encoding="utf-8"),
+    )
 
 
 def render_map_toolbar(chart_id: str) -> None:
-    with st.container(key=f"atlas_map_toolbar_{chart_id}", horizontal=True, gap="small"):
-        basemap_key = f"atlas_basemap_{chart_id}"
-        st.session_state[basemap_key] = st.session_state["atlas_basemap"]
-        with st.popover("Basemap", icon=":material/map:", help="Change the basemap"):
-            st.radio(
-                "Basemap", BASEMAP_OPTIONS, key=basemap_key,
-                on_change=copy_map_setting, args=(basemap_key, "atlas_basemap"),
-            )
-        nhd_key = f"atlas_nhd_{chart_id}"
-        st.session_state[nhd_key] = st.session_state["atlas_show_nhd"]
-        with st.popover("NHD streams", icon=":material/water:", help="Show or hide NHD streams"):
-            st.checkbox(
-                "Show NHD streams and names", key=nhd_key,
-                on_change=copy_map_setting, args=(nhd_key, "atlas_show_nhd"),
-            )
+    with st.container(key=f"atlas_map_toolbar_{chart_id}", gap=None):
+        map_layer_toolbar()(
+            key=f"atlas_layer_picker_{chart_id}",
+            data={
+                "basemaps": [
+                    {"id": BASEMAP_LAYER_IDS[name], "name": name}
+                    for name in BASEMAP_OPTIONS
+                ]
+            },
+            width="content",
+        )
 
 
 def render_choropleth(
@@ -3791,6 +3701,7 @@ def render_risk(
     map_life_stage = None
     pair = None
     pair_scores = None
+    pair_score_label = None
     map_normalization = None
     map_reference_table = None
     map_scale_description = None
@@ -3811,12 +3722,16 @@ def render_risk(
         hover_columns = (["preliminary_tier_basis"] if categorical else []) + common_hover
     elif len(selected_species) == 2:
         pair = (selected_species[0], selected_species[1])
+        pair_name = " + ".join(pair)
+        pair_score_label = f"{pair_name} Risk Score"
+        pair_labels = {"score": pair_score_label, "tiers": f"{pair_name} Preliminary Tiers"}
         map_selection = st.selectbox(
             "Risk map value",
-            options=["Two-Species Risk Score", "Two-Species Preliminary Tiers"],
+            options=list(pair_labels),
+            format_func=pair_labels.__getitem__,
             key="risk_pair_map_value",
         )
-        categorical = map_selection == "Two-Species Preliminary Tiers"
+        categorical = map_selection == "tiers"
         map_reference_table = summarize_species_pair_risk(
             tables["species_risk"], tables["life_stage"], pair
         )
@@ -3824,8 +3739,7 @@ def render_risk(
         map_values = pair_scores
         not_present_bsrs = set(pair_scores.loc[~pair_scores["pair_present"], "bsr"])
         map_metric = "preliminary_tier" if categorical else "pair_risk_score"
-        map_metric_label = map_selection
-        map_title = f"{' + '.join(pair)} | {map_selection}"
+        map_metric_label = map_title = pair_labels[map_selection]
         hover_columns = (
             ["pair_risk_score", "preliminary_tier_basis"] if categorical else ["preliminary_tier"]
         )
@@ -3933,6 +3847,7 @@ def render_risk(
         map_style,
         categorical=categorical,
         hover_columns=hover_columns,
+        hover_label_overrides={"pair_risk_score": pair_score_label} if pair_score_label else None,
         color_scale=RISK_COLOR_SCALE,
         color_discrete_map=tier_colors if categorical else None,
         category_order=TIER_ORDER + [NOT_PRESENT_BSR_LABEL] if categorical else None,
@@ -3963,7 +3878,7 @@ def render_risk(
     metric_columns = st.columns(4)
     metric_columns[0].metric("Selected BSR", selected_bsr)
     metric_columns[1].metric(
-        "Two-Species Risk Score" if pair_row is not None else "Overall Risk Score",
+        pair_score_label or "Overall Risk Score",
         format_score_value(pair_row, "pair_risk_score") if pair_row is not None
         else format_score_value(row, "overall_risk_score"),
         help=map_scale_description if pair_row is not None else score_meaning("overall_risk_score"),
@@ -5113,9 +5028,7 @@ def main() -> None:
         key="selected_bsr",
         help="Map clicks and this selector stay synchronized.",
     )
-    st.session_state.setdefault("atlas_basemap", BASEMAP_OPTIONS[0])
-    st.session_state.setdefault("atlas_show_nhd", False)
-    map_style = build_map_style(st.session_state["atlas_basemap"], st.session_state["atlas_show_nhd"])
+    map_style = build_map_style()
     page = render_sidebar_view_selector()
     st.sidebar.caption("Map labels: U = Upper Grande Ronde; C = Catherine Creek.")
     st.caption(
