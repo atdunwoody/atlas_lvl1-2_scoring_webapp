@@ -40,6 +40,8 @@ from shapely.geometry import LineString
 DATA_DIR = Path(__file__).resolve().parent / "data"
 SCORE_DIR = DATA_DIR / "outputs"
 INPUT_ZIP_PATH = SCORE_DIR / "atlas_scoring_inputs.zip"
+SCORING_OVERVIEW_NAME = "Atlas_Scoring_Overview.xlsx"
+SCORING_OVERVIEW_PATH = DATA_DIR.parent / "static" / SCORING_OVERVIEW_NAME
 SCORING_RUN_PATH = SCORE_DIR / "QC" / "scoring_run_metadata.json"
 SCORING_INPUT_ROLES = ("fish_use", "lfat", "limiting_factor", "population", "vulnerability")
 BSR_GPKG_PATH = SCORE_DIR / "bsr_scores.gpkg"
@@ -1074,7 +1076,28 @@ def render_scoring_methodology(tables: dict[str, pd.DataFrame] | None = None) ->
                 on_click="ignore",
                 key="methodology_score_inputs_download",
             )
-        st.markdown(METHODOLOGY_MARKDOWN)
+        introduction, inputs_heading, inputs = METHODOLOGY_MARKDOWN.partition("\n## Inputs\n")
+        st.markdown(introduction + inputs_heading)
+        if SCORING_OVERVIEW_PATH.is_file():
+            label = "Download the Atlas scoring overview (XLSX)"
+            if st.get_option("server.enableStaticServing"):
+                st.markdown(
+                    f'<a href="app/static/{SCORING_OVERVIEW_NAME}" '
+                    f'download="{SCORING_OVERVIEW_NAME}">{label}</a>',
+                    unsafe_allow_html=True,
+                )
+            else:
+                st.download_button(
+                    label,
+                    data=SCORING_OVERVIEW_PATH.read_bytes(),
+                    file_name=SCORING_OVERVIEW_NAME,
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    on_click="ignore",
+                    key="methodology_overview_download",
+                )
+        else:
+            st.caption("The scoring overview workbook is unavailable.")
+        st.markdown(inputs)
         st.markdown("### Reading the displayed percentages")
         st.markdown(
             "Score labels read **percentage (raw score)**. The percentage is "
