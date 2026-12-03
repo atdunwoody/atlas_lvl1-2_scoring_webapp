@@ -17,11 +17,14 @@ import os
 import re
 from functools import partial
 from gzip import open as gzip_open
+from hashlib import sha256
 from html import escape
+from io import BytesIO
 from itertools import combinations
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
+from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 import geopandas as gpd
 import numpy as np
@@ -30,12 +33,15 @@ import plotly.express as px
 import plotly.graph_objects as go
 import pyogrio
 import streamlit as st
+from shapely.errors import ShapelyError
 from shapely.geometry import LineString
 
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 SCORE_DIR = DATA_DIR / "outputs"
 INPUT_ZIP_PATH = SCORE_DIR / "atlas_scoring_inputs.zip"
+SCORING_RUN_PATH = SCORE_DIR / "QC" / "scoring_run_metadata.json"
+SCORING_INPUT_ROLES = ("fish_use", "lfat", "limiting_factor", "population", "vulnerability")
 BSR_GPKG_PATH = SCORE_DIR / "bsr_scores.gpkg"
 BSR_ID_FIELD_CANDIDATES = ("score_bsr", "BSR", "bsr")
 CARTO_BASEMAP_KEY = os.getenv("CARTO_BASEMAP_KEY", "").strip()
@@ -708,6 +714,29 @@ def configure_page() -> None:
             min-height: 1.55rem !important;
             padding: 0.15rem !important;
         }
+        div[class*="st-key-atlas_map_canvas_"] {
+            position: relative;
+        }
+        div[class*="st-key-atlas_map_toolbar_"] {
+            position: absolute;
+            top: 1.35rem;
+            left: 1.45rem;
+            z-index: 5;
+            width: max-content;
+        }
+        div[class*="st-key-atlas_map_toolbar_"] button {
+            width: 2.35rem;
+            min-width: 2.35rem;
+            min-height: 2.35rem;
+            padding: 0.35rem;
+            background: white;
+            color: #334155;
+            box-shadow: 0 1px 4px #172b4d22;
+        }
+        div[class*="st-key-atlas_map_toolbar_"] button p {
+            position: absolute;
+            clip-path: inset(50%);
+        }
         </style>
         """,
         unsafe_allow_html=True,
@@ -967,16 +996,83 @@ def scoring_maxima_sections(
     )
 
 
+def scoring_input_archive() -> bytes | None:
+    """Use the published input ZIP or rebuild it from inputs verified for this run."""
+    try:
+        manifest = json.loads(SCORING_RUN_PATH.read_text(encoding="utf-8"))["input_files"]
+        inputs = {manifest[role]["file_name"]: manifest[role]["sha256"]
+                  for role in SCORING_INPUT_ROLES}
+    except (OSError, ValueError, TypeError, KeyError):
+        inputs = {}
+    if inputs and (
+        len(inputs) != len(SCORING_INPUT_ROLES)
+        or any(
+            not isinstance(name, str) or Path(name).name != name or not name.lower().endswith(".csv")
+            for name in inputs
+        )
+    ):
+        return None
+
+    if INPUT_ZIP_PATH.is_file():
+        try:
+            archive_bytes = INPUT_ZIP_PATH.read_bytes()
+            with ZipFile(BytesIO(archive_bytes)) as archive:
+                members = archive.namelist()
+                if inputs:
+                    if len(members) == len(inputs) and set(members) == set(inputs) and all(
+                        sha256(archive.read(name)).hexdigest() == checksum
+                        for name, checksum in inputs.items()
+                    ):
+                        return archive_bytes
+                elif (
+                    len(members) == len(SCORING_INPUT_ROLES)
+                    and len(set(members)) == len(members)
+                    and all(Path(name).name == name and name.lower().endswith(".csv")
+                            for name in members)
+                    and archive.testzip() is None
+                ):
+                    return archive_bytes
+        except (OSError, ValueError, BadZipFile, RuntimeError):
+            pass
+
+    if not inputs:
+        return None
+    buffer = BytesIO()
+    try:
+        with ZipFile(buffer, "w", ZIP_DEFLATED) as archive:
+            for name, checksum in inputs.items():
+                data = (DATA_DIR / "inputs" / name).read_bytes()
+                if sha256(data).hexdigest() != checksum:
+                    return None
+                archive.writestr(name, data)
+    except OSError:
+        return None
+    return buffer.getvalue()
+
+
 def render_scoring_methodology(tables: dict[str, pd.DataFrame] | None = None) -> None:
     """Render the project-approved scoring explanation from Markdown."""
+    archive = scoring_input_archive()
+    st.download_button(
+        "Download scoring input CSVs (ZIP)",
+        data=archive or b"",
+        file_name=INPUT_ZIP_PATH.name,
+        mime="application/zip",
+        on_click="ignore",
+        disabled=archive is None,
+        key="score_inputs_download",
+    )
+    if archive is None:
+        st.caption("The scoring CSV archive for this run is unavailable.")
     with st.expander("How scores are calculated"):
-        if INPUT_ZIP_PATH.is_file():
+        if archive is not None:
             st.download_button(
                 "Download scoring input CSVs (ZIP)",
-                data=INPUT_ZIP_PATH.read_bytes(),
+                data=archive,
                 file_name=INPUT_ZIP_PATH.name,
                 mime="application/zip",
                 on_click="ignore",
+                key="methodology_score_inputs_download",
             )
         st.markdown(METHODOLOGY_MARKDOWN)
         st.markdown("### Reading the displayed percentages")
@@ -3035,10 +3131,16 @@ def build_map_style(basemap: str, show_nhd: bool) -> MapStyle:
             "type": "raster", "tiles": [USGS_HYDRO_TILES],
             "tileSize": 256, "maxzoom": 16, "attribution": "USGS National Hydrography Dataset",
         }
-        sources["atlas-names"] = {"type": "geojson", "data": load_nhd_flowlines()}
-        sources["atlas-label-points"] = {"type": "geojson", "data": nhd_label_points()}
+        layers.append({"id": "atlas-nhd", "type": "raster", "source": "atlas-nhd"})
+        try:
+            flowlines = load_nhd_flowlines()
+            label_points = nhd_label_points()
+        except (OSError, EOFError, ValueError, TypeError, KeyError, ShapelyError):
+            # The USGS tile overlay also displays stream lines and names.
+            return maplibre_style(sources, layers)
+        sources["atlas-names"] = {"type": "geojson", "data": flowlines}
+        sources["atlas-label-points"] = {"type": "geojson", "data": label_points}
         layers.extend([
-            {"id": "atlas-nhd", "type": "raster", "source": "atlas-nhd"},
             {
                 "id": "atlas-named-streams",
                 "type": "line",
@@ -3071,12 +3173,39 @@ def build_map_style(basemap: str, show_nhd: bool) -> MapStyle:
                           "text-halo-width": 1.4},
             },
         ])
+    return maplibre_style(sources, layers)
+
+
+def maplibre_style(sources: dict[str, Any], layers: list[dict[str, Any]]) -> MapStyle:
     return {
         "version": 8,
         "sources": sources,
         "layers": layers,
         "glyphs": "https://tiles.basemaps.cartocdn.com/fonts/{fontstack}/{range}.pbf",
     }
+
+
+def copy_map_setting(widget_key: str, setting_key: str) -> None:
+    """Keep map settings shared across figures and pages."""
+    st.session_state[setting_key] = st.session_state[widget_key]
+
+
+def render_map_toolbar(chart_id: str) -> None:
+    with st.container(key=f"atlas_map_toolbar_{chart_id}", horizontal=True, gap="small"):
+        basemap_key = f"atlas_basemap_{chart_id}"
+        st.session_state[basemap_key] = st.session_state["atlas_basemap"]
+        with st.popover("Basemap", icon=":material/map:", help="Change the basemap"):
+            st.radio(
+                "Basemap", BASEMAP_OPTIONS, key=basemap_key,
+                on_change=copy_map_setting, args=(basemap_key, "atlas_basemap"),
+            )
+        nhd_key = f"atlas_nhd_{chart_id}"
+        st.session_state[nhd_key] = st.session_state["atlas_show_nhd"]
+        with st.popover("NHD streams", icon=":material/water:", help="Show or hide NHD streams"):
+            st.checkbox(
+                "Show NHD streams and names", key=nhd_key,
+                on_change=copy_map_setting, args=(nhd_key, "atlas_show_nhd"),
+            )
 
 
 def render_choropleth(
@@ -3407,14 +3536,17 @@ def render_choropleth(
                 **scale_ticks,
             },
         )
-    st.plotly_chart(
-        figure,
-        width="stretch",
-        key=chart_key,
-        on_select=partial(capture_map_selection, chart_key),
-        selection_mode="points",
-        config={"displaylogo": False, "scrollZoom": True},
-    )
+    chart_id = sha256(chart_key.encode()).hexdigest()[:12]
+    with st.container(key=f"atlas_map_canvas_{chart_id}", gap=None):
+        render_map_toolbar(chart_id)
+        st.plotly_chart(
+            figure,
+            width="stretch",
+            key=chart_key,
+            on_select=partial(capture_map_selection, chart_key),
+            selection_mode="points",
+            config={"displaylogo": False, "scrollZoom": True},
+        )
     if score_color:
         scale_note = scale_description or score_scale_description(
             color_column, color_label, raw_condition=raw_condition_colors,
@@ -3564,6 +3696,32 @@ def horizontal_bar(
         )
 
 
+def update_species_selection(species: str, widget_key: str) -> None:
+    selection = set(st.session_state["risk_species_selection"])
+    if st.session_state[widget_key]:
+        selection.add(species)
+    else:
+        selection.discard(species)
+    st.session_state["risk_species_selection"] = tuple(sorted(selection))
+
+
+def render_species_checkboxes(species: list[str]) -> tuple[str, ...]:
+    """Select one or two species in the same risk view."""
+    st.session_state.setdefault("risk_species_selection", (species[0],))
+    selection = st.session_state["risk_species_selection"]
+    st.markdown("**Species**")
+    with st.container(horizontal=True, gap="medium"):
+        for name in species:
+            widget_key = f"risk_species_checkbox_{name}"
+            st.session_state[widget_key] = name in selection
+            st.checkbox(
+                name, key=widget_key, disabled=len(selection) == 2 and name not in selection,
+                on_change=update_species_selection, args=(name, widget_key),
+            )
+    st.caption("Select one or two species.")
+    return selection
+
+
 def render_risk(
     tables: dict[str, pd.DataFrame],
     geometry: gpd.GeoDataFrame,
@@ -3581,7 +3739,7 @@ def render_risk(
     )
     map_level = st.radio(
         "Risk map level",
-        options=["Overall", "Species", "Two Species", "Life Stage"],
+        options=["Overall", "Species", "Life Stage"],
         horizontal=True,
         key="risk_map_level",
     )
@@ -3595,6 +3753,10 @@ def render_risk(
     life = filter_table(tables["life_stage"], basin)
     limiting = filter_table(tables["limiting_factor"], basin)
     grid = filter_table(tables["grid"], basin)
+    species = sorted(life["species"].dropna().unique())
+    selected_species = render_species_checkboxes(species) if map_level == "Species" else ()
+    if map_level == "Species" and not selected_species:
+        return
 
     common_hover = [
         "overall_risk_score",
@@ -3624,14 +3786,8 @@ def render_risk(
         map_metric_label = map_selection
         map_title = map_selection
         hover_columns = (["preliminary_tier_basis"] if categorical else []) + common_hover
-    elif map_level == "Two Species":
-        species = sorted(tables["life_stage"]["species"].unique())
-        pair = st.selectbox(
-            "Species pair",
-            list(combinations(species, 2)),
-            format_func=lambda selection: " + ".join(selection),
-            key="risk_species_pair",
-        )
+    elif len(selected_species) == 2:
+        pair = (selected_species[0], selected_species[1])
         map_selection = st.selectbox(
             "Risk map value",
             options=["Two-Species Risk Score", "Two-Species Preliminary Tiers"],
@@ -3659,9 +3815,9 @@ def render_risk(
             "for this pair across included BSRs in both basins."
         )
     else:
-        map_species = st.selectbox(
+        map_species = selected_species[0] if map_level == "Species" else st.selectbox(
             "Species",
-            sorted(life["species"].dropna().unique()),
+            species,
             key="risk_map_species",
         )
         species_rows = life.loc[life["species"].eq(map_species)]
@@ -3763,7 +3919,7 @@ def render_risk(
         reference_table=map_reference_table,
     )
 
-    if map_level in {"Overall", "Species"}:
+    if map_level in {"Overall", "Species"} and pair is None:
         st.caption(
             "Bull trout Species Risk is multiplied by 2, and Overall Risk "
             "sums the adjusted species totals. Life-stage and limiting-factor "
@@ -3793,7 +3949,7 @@ def render_risk(
         "Preliminary Tier", (pair_row if pair_row is not None else row)["preliminary_tier"],
         help=score_meaning("preliminary_tier"),
     )
-    if map_level in {"Overall", "Two Species"}:
+    if map_level == "Overall" or pair is not None:
         secondary_label = "Overall Fish Use Score"
         secondary_value = format_score_value(row, "fish_use_score")
         secondary_help = score_meaning("fish_use_score")
@@ -4934,9 +5090,9 @@ def main() -> None:
         key="selected_bsr",
         help="Map clicks and this selector stay synchronized.",
     )
-    basemap = st.sidebar.selectbox("Basemap", BASEMAP_OPTIONS)
-    show_nhd = st.sidebar.toggle("NHD streams and names")
-    map_style = build_map_style(basemap, show_nhd)
+    st.session_state.setdefault("atlas_basemap", BASEMAP_OPTIONS[0])
+    st.session_state.setdefault("atlas_show_nhd", False)
+    map_style = build_map_style(st.session_state["atlas_basemap"], st.session_state["atlas_show_nhd"])
     page = render_sidebar_view_selector()
     st.sidebar.caption("Map labels: U = Upper Grande Ronde; C = Catherine Creek.")
     st.caption(
