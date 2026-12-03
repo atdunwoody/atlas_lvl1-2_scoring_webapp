@@ -13,11 +13,15 @@ and condition to 1. The action-specific benefit ceiling is 45.
 from __future__ import annotations
 
 import json
+import os
 import re
 from functools import partial
+from gzip import open as gzip_open
 from html import escape
+from itertools import combinations
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import geopandas as gpd
 import numpy as np
@@ -29,10 +33,69 @@ import streamlit as st
 from shapely.geometry import LineString
 
 
-SCORE_DIR = Path("data/outputs")
+DATA_DIR = Path(__file__).resolve().parent / "data"
+SCORE_DIR = DATA_DIR / "outputs"
+INPUT_ZIP_PATH = SCORE_DIR / "atlas_scoring_inputs.zip"
 BSR_GPKG_PATH = SCORE_DIR / "bsr_scores.gpkg"
 BSR_ID_FIELD_CANDIDATES = ("score_bsr", "BSR", "bsr")
-MAP_STYLE = "carto-positron"
+CARTO_BASEMAP_KEY = os.getenv("CARTO_BASEMAP_KEY", "").strip()
+BASEMAP_OPTIONS = ("Esri Light Gray", "USGS National Map") + (
+    ("CARTO Positron",) if CARTO_BASEMAP_KEY else ()
+)
+ESRI_LIGHT_GRAY_TILES = (
+    "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/"
+    "World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}"
+)
+CARTO_TILES = "https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png"
+USGS_TOPO_TILES = (
+    "https://basemap.nationalmap.gov/arcgis/rest/services/"
+    "USGSTopo/MapServer/tile/{z}/{y}/{x}"
+)
+USGS_HYDRO_TILES = USGS_TOPO_TILES.replace("/USGSTopo/", "/USGSHydroCached/")
+NHD_FLOWLINES_PATH = DATA_DIR / "reference" / "nhd_flowlines.geojson.gz"
+MapStyle = str | dict[str, Any]
+CC_LEGACY_TO_CURRENT = {
+    "CC1": "CC2B",
+    "CC2": "CC2C1",
+    "CC3": "CC2C2",
+    "CC4": "CC2C3",
+    "CC5": "CC3A",
+    "CC6": "CC3B1",
+    "CC7": "CC3B2",
+    "CC8": "CC4",
+    "CC9": "CC5",
+}
+BSR_NAMES = {
+    "CC2B": "State Ditch to Old FR River Confluence",
+    "CC2C1": "Old GR River Confluence to Pyles Creek",
+    "CC2C2": "Ladd Creek",
+    "CC2C3": "Little Creek",
+    "CC3A": "Pyles Creek to Swackhammer Diversion",
+    "CC3B1": "Downstream of Swackhammer to BOR T/A reach break 4 (river mile 47.2)",
+    "CC3B2": "BOR T/A reach break 4 (river mile 47.2) to north and south forks",
+    "CC4": "Lower and Middle Catherine Creek Tribs",
+    "CC5": "North and South Forks Catherine Creek",
+    "UGR1": "Lookingglass Creek",
+    "UGR2": "Gordon Creek, Cabin Creek and Phillips Creek",
+    "UGR3": "Mainstem from Rondowa to Clark Creek",
+    "UGR4": "Willow Creek",
+    "UGR5": "Mainstem from Clark Creek to State Ditch",
+    "UGR6": "Clark Creek, Indian Creek, Rysdam Canyon and Duncan Canyon",
+    "UGR7": "Mainstem from State Ditch to Orodell",
+    "UGR8": "Old Grande Ronde Channel",
+    "UGR9": "Mainstem from Orodell to Five Points Creek",
+    "UGR10": "Five Points Creek",
+    "UGR11": "Mainstem from Five Points Creek to Meadow Creek",
+    "UGR12": "Rock Creek, Spring Creek, Whiskey Creek, Bear Creek and Jordan Creek",
+    "UGR13": "Meadow, McCoy, McIntyre and Dark Canyon Creeks",
+    "UGR14": "Beaver Creek",
+    "UGR15": "Mainstem from Meadow Creek to Splash Dam",
+    "UGR16": "Fly Creek",
+    "UGR17": "Mainstem from Splash Dam to Meadowbrook Creek",
+    "UGR18": "Limber Jim Creek",
+    "UGR19": "Sheep Creek to Chicken Creek",
+    "UGR20": "Mainstem from Meadowbrook Creek to Headwaters",
+}
 MAP_FILL_OPACITY = 0.78
 MAP_BOUNDARY_COLOR = "#334155"
 MAP_BOUNDARY_WIDTH = 0.4
@@ -60,7 +123,7 @@ CORE_SCORE_FILES = {
 SUPPORTING_SCORE_FILES: dict[str, str] = {}
 
 SCORE_FILES = {**CORE_SCORE_FILES, **SUPPORTING_SCORE_FILES}
-SCORE_SCHEMA_VERSION = "2026-10-14-observed-percentages-v13"
+SCORE_SCHEMA_VERSION = "2026-12-02-lfat-review-v14"
 
 # Framework dimensions used to derive absolute score ceilings.
 MODELED_SPECIES_COUNT = 3
@@ -528,6 +591,7 @@ DISPLAY_LABELS = {
     "overall_limiting_factor_score": "Overall Limiting-Factor Condition Score",
     "preliminary_tier": "Preliminary Tiers",
     "preliminary_tier_basis": "Tier Assignment Basis",
+    "pair_risk_score": "Two-Species Risk Score",
     "highest_risk_species_life_stage": "Highest Priority Life Stage",
     "top_species_life_stage_risk_score": (
         "Risk Score for Highest Priority Life Stage"
@@ -796,6 +860,19 @@ contribution; the life-stage and limiting-factor charts show the original
 scores. The separate Life Stage Risk map and other app pages retain the source
 scores.
 
+### Two-species risk and risk tiers
+
+Two-species risk is the weighted mean of the two raw species risk scores.
+Bull trout receives weight 2 and each other species receives weight 1.
+The highest observed score for each pair across included BSRs sets that
+pair's 100% reference.
+
+Overall and two-species risk tiers use Jenks natural breaks (one-dimensional
+clustering). The method minimizes variation within up to three score groups
+across both basins while keeping identical scores in the same tier.
+Tier 1 contains the highest scores. UGR8 is excluded, and two-species
+tiers also omit BSRs with zero modeled fish use for both selected species.
+
 ## Level 2 action calculations
 
 ### Action effectiveness score
@@ -893,6 +970,14 @@ def scoring_maxima_sections(
 def render_scoring_methodology(tables: dict[str, pd.DataFrame] | None = None) -> None:
     """Render the project-approved scoring explanation from Markdown."""
     with st.expander("How scores are calculated"):
+        if INPUT_ZIP_PATH.is_file():
+            st.download_button(
+                "Download scoring input CSVs (ZIP)",
+                data=INPUT_ZIP_PATH.read_bytes(),
+                file_name=INPUT_ZIP_PATH.name,
+                mime="application/zip",
+                on_click="ignore",
+            )
         st.markdown(METHODOLOGY_MARKDOWN)
         st.markdown("### Reading the displayed percentages")
         st.markdown(
@@ -1456,6 +1541,34 @@ def risk_map_tables(
     return result
 
 
+def summarize_species_pair_risk(
+    weighted_species_risk: pd.DataFrame,
+    life_stage: pd.DataFrame,
+    pair: tuple[str, str],
+) -> pd.DataFrame:
+    """Average the selected raw species scores using the existing species weights."""
+    metric = "pair_risk_score"
+    maximum = maximum_column(metric)
+    selected = weighted_species_risk.loc[weighted_species_risk["species"].isin(pair)]
+    result = (
+        selected.groupby(["bsr", "basin"], as_index=False)
+        .agg(**{metric: ("species_risk_score", "sum"),
+                maximum: (maximum_column("species_risk_score"), "sum")})
+    )
+    result[[metric, maximum]] /= 2 + int("Bull Trout" in pair)
+    presence = life_stage.loc[life_stage["species"].isin(pair)].groupby("bsr")[
+        "LS_corrected_score"
+    ].max().gt(0)
+    result["pair_present"] = result["bsr"].map(presence)
+    result[display_maximum_column(metric)] = observed_included_maximum(result, metric)
+    result["_tier_score"] = result[metric].where(result["pair_present"])
+    result = add_preliminary_tiers(result, "_tier_score").drop(columns="_tier_score")
+    no_use = ~result["pair_present"] & result["preliminary_tier"].isna()
+    result.loc[no_use, "preliminary_tier"] = NOT_PRESENT_BSR_LABEL
+    result.loc[no_use, "preliminary_tier_basis"] = "Zero modeled fish use for both selected species"
+    return result
+
+
 def summarize_overall_limiting_factors(limiting: pd.DataFrame) -> pd.DataFrame:
     """Summarize all factor conditions equally; do not recompute risk scores."""
     if limiting.duplicated(["bsr", "limiting_factor"]).any():
@@ -1608,7 +1721,10 @@ def score_meaning(field: str, label: str = "") -> str | None:
     if definition:
         return definition
     if field == "preliminary_tier":
-        return "BSRs grouped into top, middle, and bottom thirds based on Overall Risk score. Tier I has the highest scores."
+        return (
+            "Up to three natural-breaks clusters of risk scores across both basins. "
+            "Tier 1 contains the highest scores and identical scores share a tier."
+        )
     if field == "action_preliminary_tier":
         return "BSRs grouped into consecutive thirds by the selected action's benefit score. Tier 1 has the highest scores."
     if field == "highest_risk_species_life_stage":
@@ -2127,18 +2243,42 @@ def add_ranked_thirds(
     return tiered
 
 
-def add_preliminary_tiers(bsr: pd.DataFrame) -> pd.DataFrame:
-    """Assign preliminary tiers from consecutive overall-risk thirds."""
-    tiered = add_ranked_thirds(
-        bsr,
-        "overall_risk_score",
-        "preliminary_tier",
+def add_preliminary_tiers(
+    bsr: pd.DataFrame, score_column: str = "overall_risk_score",
+) -> pd.DataFrame:
+    """Find the exact Jenks partition for the small BSR score set."""
+    tiered = bsr.copy()
+    excluded = tiered["bsr"].map(normalized_bsr_id).isin(EXCLUDED_TIER_BSRS)
+    scores = pd.to_numeric(tiered[score_column], errors="coerce")
+    eligible = scores.loc[~excluded & np.isfinite(scores)]
+    values, counts = np.unique(eligible, return_counts=True)
+    cluster_count = min(3, len(values))
+    tiered["preliminary_tier"] = pd.Series(pd.NA, index=tiered.index, dtype="object")
+    tiered.loc[excluded, "preliminary_tier"] = "Not included"
+    tiered["preliminary_tier_basis"] = "Jenks natural breaks across both basins"
+    tiered.loc[excluded, "preliminary_tier_basis"] = "Excluded from analysis"
+    if not cluster_count:
+        return tiered
+
+    def within_cluster_variation(breaks: tuple[int, ...]) -> float:
+        edges = (0, *breaks, len(values))
+        variation = 0.0
+        for start, stop in zip(edges, edges[1:]):
+            cluster = values[start:stop]
+            weights = counts[start:stop]
+            center = np.average(cluster, weights=weights)
+            variation += float(np.dot(weights, (cluster - center) ** 2))
+        return variation
+
+    breaks = min(
+        combinations(range(1, len(values)), cluster_count - 1),
+        key=within_cluster_variation,
     )
-    tiered["preliminary_tier_basis"] = np.where(
-        tiered["preliminary_tier"].eq("Not included"),
-        "Excluded from analysis",
-        "Overall risk score",
-    )
+    cutoffs = np.asarray([values[index] for index in breaks])
+    cluster_ids = np.searchsorted(cutoffs, eligible, side="right")
+    tiered.loc[eligible.index, "preliminary_tier"] = [
+        f"Tier {cluster_count - group}" for group in cluster_ids
+    ]
     return tiered
 
 
@@ -2529,7 +2669,12 @@ def add_selected_bsr_outline(
     hover_text = (
         selected_hover.iloc[0]
         if not selected_hover.empty
-        else f"<b>BSR:</b> {escape(selected_value)}"
+        else "<br>".join(filter(None, (
+            f"<b>BSR:</b> {escape(selected_value)}",
+            bsr_name_hover(selected_value),
+            "<b>Analysis status:</b> Not included"
+            if normalized_bsr_id(selected_value) in EXCLUDED_TIER_BSRS else "",
+        )))
     )
     outline_arguments = {
         "geojson": json.loads(selected_geometry.to_json()),
@@ -2583,8 +2728,11 @@ def add_excluded_bsr_hatching(
             bsr,
             hover_lookup.get(
                 bsr,
-                f"<b>BSR:</b> {escape(str(bsr))}<br>"
-                "<b>Analysis status:</b> Not included",
+                "<br>".join(filter(None, (
+                    f"<b>BSR:</b> {escape(str(bsr))}",
+                    bsr_name_hover(bsr),
+                    "<b>Analysis status:</b> Not included",
+                ))),
             ),
         ]
         for bsr in excluded["bsr"]
@@ -2787,6 +2935,9 @@ def add_bsr_labels(
     label_customdata = []
     for bsr in label_points["bsr"].astype(str):
         fallback = f"<b>BSR:</b> {escape(bsr)}"
+        reach_name = bsr_name_hover(bsr)
+        if reach_name:
+            fallback += f"<br>{reach_name}"
         if normalized_bsr_id(bsr) in EXCLUDED_TIER_BSRS:
             fallback += "<br><b>Analysis status:</b> Not included"
         label_customdata.append([bsr, hover_lookup.get(bsr, fallback)])
@@ -2822,6 +2973,112 @@ def add_bsr_labels(
     )
 
 
+def bsr_name_hover(bsr: str) -> str:
+    """Look up the reach name from the existing scoring identifier."""
+    identifier = normalized_bsr_id(bsr)
+    current_id = CC_LEGACY_TO_CURRENT.get(identifier, identifier)
+    name = BSR_NAMES.get(current_id)
+    return f"<b>BSR name:</b> {escape(name)}" if name else ""
+
+
+@st.cache_data(show_spinner=False)
+def load_nhd_flowlines() -> dict[str, Any]:
+    with gzip_open(NHD_FLOWLINES_PATH, "rt", encoding="utf-8") as stream:
+        return json.load(stream)
+
+
+@st.cache_data(show_spinner=False)
+def nhd_label_points() -> dict[str, Any]:
+    """Anchor each GNIS name to a representative part of its stream."""
+    longest: dict[str, tuple[float, dict[str, Any]]] = {}
+    for feature in load_nhd_flowlines()["features"]:
+        properties = feature["properties"]
+        name = properties["name"]
+        line = LineString(feature["geometry"]["coordinates"])
+        if name in longest and longest[name][0] >= line.length:
+            continue
+        point = line.interpolate(0.5, normalized=True)
+        longest[name] = (line.length, {
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [point.x, point.y]},
+            "properties": properties,
+        })
+    return {"type": "FeatureCollection", "features": [feature for _, feature in longest.values()]}
+
+
+def build_map_style(basemap: str, show_nhd: bool) -> MapStyle:
+    """Add the stream overlay and scale-dependent GNIS names to the basemap."""
+    if basemap == "USGS National Map":
+        tiles = USGS_TOPO_TILES
+        max_zoom = 16
+        attribution = "U.S. Geological Survey | The National Map"
+    elif basemap == "CARTO Positron":
+        tiles = f"{CARTO_TILES}?key={quote(CARTO_BASEMAP_KEY, safe='')}"
+        max_zoom = 20
+        attribution = "© OpenStreetMap contributors © CARTO"
+    else:
+        tiles = ESRI_LIGHT_GRAY_TILES
+        max_zoom = 16
+        attribution = "Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community"
+    sources = {
+        "atlas-basemap": {
+            "type": "raster",
+            "tiles": [tiles],
+            "tileSize": 256,
+            "maxzoom": max_zoom,
+            "attribution": attribution,
+        }
+    }
+    layers = [{"id": "atlas-basemap", "type": "raster", "source": "atlas-basemap"}]
+    if show_nhd:
+        sources["atlas-nhd"] = {
+            "type": "raster", "tiles": [USGS_HYDRO_TILES],
+            "tileSize": 256, "maxzoom": 16, "attribution": "USGS National Hydrography Dataset",
+        }
+        sources["atlas-names"] = {"type": "geojson", "data": load_nhd_flowlines()}
+        sources["atlas-label-points"] = {"type": "geojson", "data": nhd_label_points()}
+        layers.extend([
+            {"id": "atlas-nhd", "type": "raster", "source": "atlas-nhd"},
+            {
+                "id": "atlas-named-streams",
+                "type": "line",
+                "source": "atlas-names",
+                "filter": [">=", ["get", "length_km"],
+                           ["step", ["zoom"], 20, 9, 5, 11, 0]],
+                "paint": {
+                    "line-color": "#3a86ac",
+                    "line-opacity": 0.8,
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 7, 0.8, 14, 1.6],
+                },
+            },
+            {
+                "id": "atlas-stream-labels",
+                "type": "symbol",
+                "source": "atlas-label-points",
+                "minzoom": 7,
+                "filter": [">=", ["get", "length_km"],
+                           ["step", ["zoom"], 22, 9.5, 9, 11, 2, 12, 0]],
+                "layout": {
+                    "symbol-sort-key": ["-", ["get", "length_km"]],
+                    "text-field": ["get", "name"],
+                    "text-font": ["Open Sans Regular"],
+                    "text-size": 12,
+                    "text-anchor": "bottom",
+                    "text-offset": [0, -0.25],
+                    "text-padding": 4,
+                },
+                "paint": {"text-color": "#155880", "text-halo-color": "#ffffff",
+                          "text-halo-width": 1.4},
+            },
+        ])
+    return {
+        "version": 8,
+        "sources": sources,
+        "layers": layers,
+        "glyphs": "https://tiles.basemaps.cartocdn.com/fonts/{fontstack}/{range}.pbf",
+    }
+
+
 def render_choropleth(
     geometry: gpd.GeoDataFrame,
     values: pd.DataFrame,
@@ -2829,7 +3086,7 @@ def render_choropleth(
     metric_label: str,
     title: str,
     chart_key: str,
-    map_style: str,
+    map_style: MapStyle,
     *,
     categorical: bool = False,
     hover_columns: list[str] | None = None,
@@ -2968,6 +3225,9 @@ def render_choropleth(
             )
             label = escape(str(dynamic_label))
             lines.append(f"<b>{label}:</b> {escape(displayed)}")
+        name_lines = bsr_name_hover(row["bsr"])
+        if name_lines:
+            lines.insert(1, name_lines)
         if row["bsr"] in not_present_bsrs:
             lines.append(f"<b>Presence:</b> {NOT_PRESENT_BSR_LABEL}")
         return "<br>".join(lines)
@@ -3101,6 +3361,10 @@ def render_choropleth(
         displayed_geometry,
         plot_data,
     )
+    if isinstance(map_style, dict) and "atlas-nhd" in map_style["sources"]:
+        for trace in figure.data:
+            if trace.type in {"choroplethmap", "choroplethmapbox"}:
+                trace.below = "atlas-nhd"
     add_selected_bsr_outline(
         figure,
         displayed_geometry,
@@ -3116,7 +3380,7 @@ def render_choropleth(
         showlegend=False,
         hovermode="closest",
         hoverdistance=8,
-        hoverlabel={"align": "left"},
+        hoverlabel={"align": "left", "font": {"family": "Aptos, Gadugi, Arial"}},
         transition={"duration": 0},
         margin={"r": right_margin, "t": 12, "l": 15, "b": bottom_margin},
     )
@@ -3169,14 +3433,19 @@ def render_choropleth(
         )
     elif categorical:
         notes = [
-            score_maximum_note(plot_data, field, hover_labels[field])
+            score_maximum_note(
+                plot_data, field, hover_labels[field], reference_table=reference_table
+            )
             for field in hover_fields if is_score_field(field)
         ]
         notes = list(dict.fromkeys(note for note in notes if note))
         if notes:
             st.caption("Observed Maximum details", help="\n\n".join(notes))
     if categorical and show_legend:
-        render_shared_legend(color_label, plot_data[color_column], color_discrete_map)
+        legend_values = plot_data.loc[
+            ~plot_data[color_column].eq(NOT_PRESENT_BSR_LABEL), color_column
+        ]
+        render_shared_legend(color_label, legend_values, color_discrete_map)
 
 
 def horizontal_bar(
@@ -3300,9 +3569,9 @@ def render_risk(
     geometry: gpd.GeoDataFrame,
     basin: str,
     selected_bsr: str,
-    map_style: str,
+    map_style: MapStyle,
 ) -> None:
-    """Render overall, species, and life-stage risk maps and BSR drill-downs."""
+    """Render risk maps and BSR drill-downs."""
     st.header("Level 1: Risk", help=OVERALL_RISK_DESCRIPTION)
     st.markdown(OVERALL_RISK_INTRODUCTION)
     st.divider()
@@ -3312,12 +3581,12 @@ def render_risk(
     )
     map_level = st.radio(
         "Risk map level",
-        options=["Overall", "Species", "Life Stage"],
+        options=["Overall", "Species", "Two Species", "Life Stage"],
         horizontal=True,
         key="risk_map_level",
     )
     tables = risk_map_tables(
-        tables, double_bull_trout=map_level in {"Overall", "Species"}
+        tables, double_bull_trout=map_level != "Life Stage"
     )
     st.session_state["atlas_score_source_tables"] = tables
     # Calculate reference maxima and tiers across both basins before filtering.
@@ -3335,6 +3604,8 @@ def render_risk(
     ]
     map_species = None
     map_life_stage = None
+    pair = None
+    pair_scores = None
     map_normalization = None
     map_reference_table = None
     map_scale_description = None
@@ -3353,6 +3624,40 @@ def render_risk(
         map_metric_label = map_selection
         map_title = map_selection
         hover_columns = (["preliminary_tier_basis"] if categorical else []) + common_hover
+    elif map_level == "Two Species":
+        species = sorted(tables["life_stage"]["species"].unique())
+        pair = st.selectbox(
+            "Species pair",
+            list(combinations(species, 2)),
+            format_func=lambda selection: " + ".join(selection),
+            key="risk_species_pair",
+        )
+        map_selection = st.selectbox(
+            "Risk map value",
+            options=["Two-Species Risk Score", "Two-Species Preliminary Tiers"],
+            key="risk_pair_map_value",
+        )
+        categorical = map_selection == "Two-Species Preliminary Tiers"
+        map_reference_table = summarize_species_pair_risk(
+            tables["species_risk"], tables["life_stage"], pair
+        )
+        pair_scores = filter_table(map_reference_table, basin)
+        map_values = pair_scores
+        not_present_bsrs = set(pair_scores.loc[~pair_scores["pair_present"], "bsr"])
+        map_metric = "preliminary_tier" if categorical else "pair_risk_score"
+        map_metric_label = map_selection
+        map_title = f"{' + '.join(pair)} | {map_selection}"
+        hover_columns = (
+            ["pair_risk_score", "preliminary_tier_basis"] if categorical else ["preliminary_tier"]
+        )
+        weights = " and ".join(
+            f"{name} × {2 if name == 'Bull Trout' else 1}" for name in pair
+        )
+        st.caption(f"Weighted mean of the two raw species scores ({weights}).")
+        map_scale_description = (
+            "0% = zero two-species risk. 100% = the highest observed score "
+            "for this pair across included BSRs in both basins."
+        )
     else:
         map_species = st.selectbox(
             "Species",
@@ -3438,19 +3743,20 @@ def render_risk(
             validate="one_to_one",
         )
 
+    tier_colors = TIER_COLORS | {NOT_PRESENT_BSR_LABEL: NOT_PRESENT_BSR_FILL_COLOR}
     render_choropleth(
         geometry,
         map_values,
         map_metric,
         map_metric_label,
         map_title,
-        f"map_risk:{map_level}:{map_species}:{map_life_stage}:{map_metric}:{map_normalization}",
+        f"map_risk:{map_level}:{pair}:{map_species}:{map_life_stage}:{map_metric}:{map_normalization}",
         map_style,
         categorical=categorical,
         hover_columns=hover_columns,
         color_scale=RISK_COLOR_SCALE,
-        color_discrete_map=TIER_COLORS if categorical else None,
-        category_order=TIER_ORDER if categorical else None,
+        color_discrete_map=tier_colors if categorical else None,
+        category_order=TIER_ORDER + [NOT_PRESENT_BSR_LABEL] if categorical else None,
         not_present_bsrs=not_present_bsrs,
         title_help=map_title_help,
         scale_description=map_scale_description,
@@ -3471,17 +3777,23 @@ def render_risk(
             )
 
     row = bsr.loc[bsr["bsr"].eq(selected_bsr)].iloc[0]
+    pair_row = (
+        pair_scores.loc[pair_scores["bsr"].eq(selected_bsr)].iloc[0]
+        if pair_scores is not None else None
+    )
     metric_columns = st.columns(4)
     metric_columns[0].metric("Selected BSR", selected_bsr)
     metric_columns[1].metric(
-        "Overall Risk Score", format_score_value(row, "overall_risk_score"),
-        help=score_meaning("overall_risk_score"),
+        "Two-Species Risk Score" if pair_row is not None else "Overall Risk Score",
+        format_score_value(pair_row, "pair_risk_score") if pair_row is not None
+        else format_score_value(row, "overall_risk_score"),
+        help=map_scale_description if pair_row is not None else score_meaning("overall_risk_score"),
     )
     metric_columns[2].metric(
-        "Preliminary Tier", row["preliminary_tier"],
+        "Preliminary Tier", (pair_row if pair_row is not None else row)["preliminary_tier"],
         help=score_meaning("preliminary_tier"),
     )
-    if map_level == "Overall":
+    if map_level in {"Overall", "Two Species"}:
         secondary_label = "Overall Fish Use Score"
         secondary_value = format_score_value(row, "fish_use_score")
         secondary_help = score_meaning("fish_use_score")
@@ -3586,7 +3898,7 @@ def render_fish_use(
     geometry: gpd.GeoDataFrame,
     basin: str,
     selected_bsr: str,
-    map_style: str,
+    map_style: MapStyle,
 ) -> None:
     """Render overall, species, and life-stage fish-use scores."""
     bsr = filter_table(tables["bsr"], basin)
@@ -3815,7 +4127,7 @@ def render_highest_risk_aligned_life_stage(
     tables: dict[str, pd.DataFrame],
     geometry: gpd.GeoDataFrame,
     basin: str,
-    map_style: str,
+    map_style: MapStyle,
 ) -> None:
     """Show the highest risk life stage in each BSR on its own page."""
     bsr = filter_table(tables["bsr"], basin)
@@ -3870,7 +4182,7 @@ def render_limiting_factors(
     geometry: gpd.GeoDataFrame,
     basin: str,
     selected_bsr: str,
-    map_style: str,
+    map_style: MapStyle,
 ) -> None:
     """Render factor-condition maps and biological risk drill-downs."""
     limiting = filter_table(tables["limiting_factor"], basin)
@@ -4005,7 +4317,7 @@ def render_top_five_limiting_factors(
     tables: dict[str, pd.DataFrame],
     geometry: gpd.GeoDataFrame,
     basin: str,
-    map_style: str,
+    map_style: MapStyle,
 ) -> None:
     """Render the top-five limiting-factor maps in a dedicated view."""
     limiting = filter_table(tables["limiting_factor"], basin)
@@ -4236,7 +4548,7 @@ def render_actions(
     geometry: gpd.GeoDataFrame,
     basin: str,
     selected_bsr: str,
-    map_style: str,
+    map_style: MapStyle,
 ) -> None:
     """Render Level 2 action-benefit maps, rankings, and components."""
     bsr = filter_table(add_preliminary_tiers(tables["bsr"]), basin)
@@ -4427,7 +4739,7 @@ def render_top_five_action_benefits(
     tables: dict[str, pd.DataFrame],
     geometry: gpd.GeoDataFrame,
     basin: str,
-    map_style: str,
+    map_style: MapStyle,
 ) -> None:
     """Render the top-five action-benefit maps in a dedicated view."""
     actions = filter_table(tables["action"], basin)
@@ -4622,6 +4934,9 @@ def main() -> None:
         key="selected_bsr",
         help="Map clicks and this selector stay synchronized.",
     )
+    basemap = st.sidebar.selectbox("Basemap", BASEMAP_OPTIONS)
+    show_nhd = st.sidebar.toggle("NHD streams and names")
+    map_style = build_map_style(basemap, show_nhd)
     page = render_sidebar_view_selector()
     st.sidebar.caption("Map labels: U = Upper Grande Ronde; C = Catherine Creek.")
     st.caption(
@@ -4641,23 +4956,23 @@ def main() -> None:
         )
 
     if page == "Risk":
-        render_risk(tables, geometry, basin, selected_bsr, MAP_STYLE)
+        render_risk(tables, geometry, basin, selected_bsr, map_style)
     elif page == "Fish Use":
-        render_fish_use(tables, geometry, basin, selected_bsr, MAP_STYLE)
+        render_fish_use(tables, geometry, basin, selected_bsr, map_style)
     elif page == "Highest Risk-Aligned Life Stage":
-        render_highest_risk_aligned_life_stage(tables, geometry, basin, MAP_STYLE)
+        render_highest_risk_aligned_life_stage(tables, geometry, basin, map_style)
     elif page == "Limiting Factor Risk":
-        render_limiting_factors(tables, geometry, basin, selected_bsr, MAP_STYLE)
+        render_limiting_factors(tables, geometry, basin, selected_bsr, map_style)
     elif page == "Top Five Limiting Factors":
-        render_top_five_limiting_factors(tables, geometry, basin, MAP_STYLE)
+        render_top_five_limiting_factors(tables, geometry, basin, map_style)
     elif page == "Action-Specific Benefits":
-        render_actions(tables, geometry, basin, selected_bsr, MAP_STYLE)
+        render_actions(tables, geometry, basin, selected_bsr, map_style)
     else:
-        render_top_five_action_benefits(tables, geometry, basin, MAP_STYLE)
+        render_top_five_action_benefits(tables, geometry, basin, map_style)
 
     st.divider()
     st.caption(
-        "Scores are relative prioritization indicators derived from the provisional "
+        "Scores are relative prioritization indicators derived from the "
         "Atlas framework."
     )
 
