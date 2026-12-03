@@ -38,7 +38,7 @@ from shapely.geometry import LineString
 DATA_DIR = Path(__file__).resolve().parent / "data"
 SCORE_DIR = DATA_DIR / "outputs"
 INPUT_ZIP_PATH = SCORE_DIR / "atlas_scoring_inputs.zip"
-SCORING_OVERVIEW_NAME = "Atlas_Scoring_Overview.xlsx"
+SCORING_OVERVIEW_NAME = "Atlas Scoring Inputs.xlsx"
 SCORING_OVERVIEW_PATH = DATA_DIR.parent / "static" / SCORING_OVERVIEW_NAME
 SCORING_RUN_PATH = SCORE_DIR / "QC" / "scoring_run_metadata.json"
 SCORING_INPUT_ROLES = ("fish_use", "lfat", "limiting_factor", "population", "vulnerability")
