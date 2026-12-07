@@ -674,7 +674,6 @@ def configure_page() -> None:
         [data-testid="stMetric"] {border: 1px solid #d9e2ea; border-radius: 0.45rem; padding: 0.7rem;}
         .st-key-atlas_bsr_name [data-testid="stMetricValue"],
         .st-key-atlas_bsr_name [data-testid="stMetricValue"] > div {
-            font-size: 1.2rem;
             white-space: normal;
             overflow-wrap: anywhere;
             text-overflow: clip;
