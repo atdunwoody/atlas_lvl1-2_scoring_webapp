@@ -679,9 +679,24 @@ def configure_page() -> None:
             overflow-wrap: anywhere;
             text-overflow: clip;
         }
+        .st-key-atlas_bsr_identity [data-testid="stMetric"],
+        .st-key-atlas_bsr_scores [data-testid="stMetric"] {
+            box-sizing: border-box;
+            min-height: 6rem;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+        }
+        .st-key-atlas_map_notes[data-testid="stVerticalBlock"],
+        .st-key-atlas_map_notes [data-testid="stVerticalBlock"] {
+            row-gap: 0.375rem;
+        }
+        .st-key-atlas_map_notes [data-testid="stCaptionContainer"] {
+            min-height: 1.25rem;
+        }
         .st-key-atlas_map_notes [data-testid="stCaptionContainer"] p {
             margin: 0;
-            line-height: 1.25;
+            line-height: 1.35;
         }
         [data-testid="stSidebar"] {min-width: 320px;}
         [data-testid="stSidebar"] .st-key-atlas_limiting_factor_nav {
@@ -3096,7 +3111,7 @@ def bsr_name_hover(bsr: str) -> str:
 
 def render_bsr_identity(selected_bsr: str) -> None:
     """Show the selected reach ID and name in the first row beneath its map."""
-    id_column, name_column = st.columns([1, 3])
+    id_column, name_column = st.container(key="atlas_bsr_identity").columns([1, 3])
     id_column.metric("Selected BSR", selected_bsr)
     name_column.container(key="atlas_bsr_name").metric(
         "BSR Name", bsr_name(selected_bsr) or "Not available",
@@ -3104,9 +3119,9 @@ def render_bsr_identity(selected_bsr: str) -> None:
 
 
 def render_drilldown_map_notes(notes: list[tuple[str, str | None]]) -> None:
-    """Group map captions below the summary with no extra gap between them."""
+    """Group map captions below the summary with compact, readable spacing."""
     if notes:
-        with st.container(key="atlas_map_notes", gap=None):
+        with st.container(key="atlas_map_notes", gap="small"):
             for text, help_text in notes:
                 st.caption(text, help=help_text)
 
@@ -3903,7 +3918,7 @@ def render_risk(
         if pair_scores is not None else None
     )
     render_bsr_identity(selected_bsr)
-    metric_columns = st.columns(3)
+    metric_columns = st.container(key="atlas_bsr_scores").columns(3)
     metric_columns[0].metric(
         pair_score_label or "Overall Risk Score",
         format_score_value(pair_row, "pair_risk_score") if pair_row is not None
@@ -4169,7 +4184,7 @@ def render_fish_use(
         else np.nan
     )
     render_bsr_identity(selected_bsr)
-    summary_columns = st.columns(2)
+    summary_columns = st.container(key="atlas_bsr_scores").columns(2)
     summary_columns[0].metric(
         "Overall Fish Use Score",
         format_score_value(selected_bsr_row, "fish_use_score"),
