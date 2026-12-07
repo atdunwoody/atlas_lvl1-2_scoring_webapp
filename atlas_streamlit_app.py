@@ -679,6 +679,10 @@ def configure_page() -> None:
             overflow-wrap: anywhere;
             text-overflow: clip;
         }
+        .st-key-atlas_map_notes [data-testid="stCaptionContainer"] p {
+            margin: 0;
+            line-height: 1.25;
+        }
         [data-testid="stSidebar"] {min-width: 320px;}
         [data-testid="stSidebar"] .st-key-atlas_limiting_factor_nav {
             margin-left: 1.15rem;
@@ -3090,6 +3094,23 @@ def bsr_name_hover(bsr: str) -> str:
     return f"<b>BSR name:</b> {escape(name)}" if name else ""
 
 
+def render_bsr_identity(selected_bsr: str) -> None:
+    """Show the selected reach ID and name in the first row beneath its map."""
+    id_column, name_column = st.columns([1, 3])
+    id_column.metric("Selected BSR", selected_bsr)
+    name_column.container(key="atlas_bsr_name").metric(
+        "BSR Name", bsr_name(selected_bsr) or "Not available",
+    )
+
+
+def render_drilldown_map_notes(notes: list[tuple[str, str | None]]) -> None:
+    """Group map captions below the summary with no extra gap between them."""
+    if notes:
+        with st.container(key="atlas_map_notes", gap=None):
+            for text, help_text in notes:
+                st.caption(text, help=help_text)
+
+
 def build_map_style() -> MapStyle:
     """Keep the Plotly figure stable while the browser changes layer visibility."""
     tiles = {
@@ -3177,8 +3198,9 @@ def render_choropleth(
     not_present_bsrs: set[str] | None = None,
     scale_description: str | None = None,
     reference_table: pd.DataFrame | None = None,
+    deferred_captions: list[tuple[str, str | None]] | None = None,
 ) -> None:
-    """Render an interactive BSR choropleth and register click selection."""
+    """Render a BSR choropleth and optionally defer its captions to the caller."""
     color_column = color_column or metric
     color_label = color_label or metric_label
     not_present_bsrs = not_present_bsrs or set()
@@ -3490,6 +3512,7 @@ def render_choropleth(
             selection_mode="points",
             config={"displaylogo": False, "scrollZoom": True},
         )
+    map_caption: tuple[str, str | None] | None = None
     if score_color:
         scale_note = scale_description or score_scale_description(
             color_column, color_label, raw_condition=raw_condition_colors,
@@ -3500,9 +3523,9 @@ def render_choropleth(
                 f" The color scale ends at {format_score(common['range_color'][1], 1)}%, "
                 "the highest score in the displayed comparison."
             )
-        st.caption(
+        map_caption = (
             scale_note,
-            help=score_maximum_note(
+            score_maximum_note(
                 plot_data, color_column, color_label, reference_table=reference_table
             ) or None,
         )
@@ -3515,7 +3538,12 @@ def render_choropleth(
         ]
         notes = list(dict.fromkeys(note for note in notes if note))
         if notes:
-            st.caption("Observed Maximum details", help="\n\n".join(notes))
+            map_caption = ("Observed Maximum details", "\n\n".join(notes))
+    if map_caption is not None:
+        if deferred_captions is None:
+            st.caption(map_caption[0], help=map_caption[1])
+        else:
+            deferred_captions.append(map_caption)
     if categorical and show_legend:
         legend_values = plot_data.loc[
             ~plot_data[color_column].eq(NOT_PRESENT_BSR_LABEL), color_column
@@ -3847,6 +3875,7 @@ def render_risk(
         )
 
     tier_colors = TIER_COLORS | {NOT_PRESENT_BSR_LABEL: NOT_PRESENT_BSR_FILL_COLOR}
+    map_notes: list[tuple[str, str | None]] = []
     render_choropleth(
         geometry,
         map_values,
@@ -3865,38 +3894,23 @@ def render_risk(
         title_help=map_title_help,
         scale_description=map_scale_description,
         reference_table=map_reference_table,
+        deferred_captions=map_notes,
     )
-
-    if map_level in {"Overall", "Species"} and pair is None:
-        st.caption(
-            "Bull trout Species Risk is multiplied by 2, and Overall Risk "
-            "sums the adjusted species totals. Life-stage and limiting-factor "
-            "scores below retain their original values. Preliminary tiers "
-            "use adjusted Overall Risk."
-        )
-        if map_level == "Species":
-            st.caption(
-                "Species percentages use each species' own observed maximum. "
-                "Doubling the bull trout species total retains its relative map shading."
-            )
 
     row = bsr.loc[bsr["bsr"].eq(selected_bsr)].iloc[0]
     pair_row = (
         pair_scores.loc[pair_scores["bsr"].eq(selected_bsr)].iloc[0]
         if pair_scores is not None else None
     )
-    metric_columns = st.columns([1, 2.4, 1.25, 1, 1.25])
-    metric_columns[0].metric("Selected BSR", selected_bsr)
-    metric_columns[1].container(key="atlas_bsr_name").metric(
-        "BSR Name", bsr_name(selected_bsr) or "Not available",
-    )
-    metric_columns[2].metric(
+    render_bsr_identity(selected_bsr)
+    metric_columns = st.columns(3)
+    metric_columns[0].metric(
         pair_score_label or "Overall Risk Score",
         format_score_value(pair_row, "pair_risk_score") if pair_row is not None
         else format_score_value(row, "overall_risk_score"),
         help=map_scale_description if pair_row is not None else score_meaning("overall_risk_score"),
     )
-    metric_columns[3].metric(
+    metric_columns[1].metric(
         "Preliminary Tier", (pair_row if pair_row is not None else row)["preliminary_tier"],
         help=score_meaning("preliminary_tier"),
     )
@@ -3915,19 +3929,36 @@ def render_risk(
             if not selected_domain.empty else "Not available"
         )
         secondary_help = map_title_help or score_meaning(map_metric, map_metric_label)
-    metric_columns[4].metric(
+    metric_columns[2].metric(
         secondary_label, secondary_value, help=secondary_help,
     )
+
+    if map_level in {"Overall", "Species"} and pair is None:
+        map_notes.append((
+            "Bull trout Species Risk is multiplied by 2, and Overall Risk "
+            "sums the adjusted species totals. Life-stage and limiting-factor "
+            "scores below retain their original values. Preliminary tiers "
+            "use adjusted Overall Risk.",
+            None,
+        ))
+        if map_level == "Species":
+            map_notes.append((
+                "Species percentages use each species' own observed maximum. "
+                "Doubling the bull trout species total retains its relative map shading.",
+                None,
+            ))
+    map_notes.append((
+        "The Highest Priority Life Stage and Highest Priority Limiting "
+        "Factor indicators are placeholders for future consideration.",
+        None,
+    ))
+    render_drilldown_map_notes(map_notes)
 
     st.markdown(
         "**Highest Priority Life Stage:** "
         f"{row['highest_risk_species_life_stage']}  \n"
         "**Highest Priority Limiting Factor:** "
         f"{row['highest_risk_limiting_factor']}"
-    )
-    st.caption(
-        "The Highest Priority Life Stage and Highest Priority Limiting "
-        "Factor indicators are placeholders for future consideration."
     )
 
     left, right = st.columns(2)
@@ -4115,6 +4146,7 @@ def render_fish_use(
                 *species_hover_columns,
             ]
 
+    map_notes: list[tuple[str, str | None]] = []
     render_choropleth(
         geometry,
         map_values,
@@ -4125,8 +4157,8 @@ def render_fish_use(
         map_style,
         hover_columns=hover_columns,
         color_scale=FISH_USE_COLOR_SCALE,
+        deferred_captions=map_notes,
     )
-    st.caption("Hover over a BSR for its raw score and other fish-use scores.")
 
     selected = life.loc[life["bsr"].eq(selected_bsr)].copy()
     selected_bsr_row = bsr.loc[bsr["bsr"].eq(selected_bsr)].iloc[0]
@@ -4136,28 +4168,28 @@ def render_fish_use(
         if not selected_map_row.empty
         else np.nan
     )
-    summary_columns = st.columns([1, 2.4, 1.25, 1.5])
-    summary_columns[0].metric("Selected BSR", selected_bsr)
-    summary_columns[1].container(key="atlas_bsr_name").metric(
-        "BSR Name", bsr_name(selected_bsr) or "Not available",
-    )
-    summary_columns[2].metric(
+    render_bsr_identity(selected_bsr)
+    summary_columns = st.columns(2)
+    summary_columns[0].metric(
         "Overall Fish Use Score",
         format_score_value(selected_bsr_row, "fish_use_score"),
         help=score_meaning("fish_use_score"),
     )
     if map_level == "Overall":
-        summary_columns[3].metric(
+        summary_columns[1].metric(
             "Highest Risk-Aligned Life Stage",
             selected_bsr_row["highest_risk_species_life_stage"],
         )
     else:
-        summary_columns[3].metric(
+        summary_columns[1].metric(
             map_metric_label,
             (format_score_value(selected_map_row.iloc[0], map_metric)
              if not selected_map_row.empty else "Not available"),
             help=score_meaning(map_metric, map_metric_label),
         )
+
+    map_notes.append(("Hover over a BSR for its raw score and other fish-use scores.", None))
+    render_drilldown_map_notes(map_notes)
 
     species_summary = (
         selected[score_columns(selected, ["species", "species_aggregate_score"])]
