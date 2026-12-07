@@ -672,6 +672,13 @@ def configure_page() -> None:
         <style>
         .block-container {padding-top: 1.4rem; padding-bottom: 2rem; max-width: 1700px;}
         [data-testid="stMetric"] {border: 1px solid #d9e2ea; border-radius: 0.45rem; padding: 0.7rem;}
+        .st-key-atlas_bsr_name [data-testid="stMetricValue"],
+        .st-key-atlas_bsr_name [data-testid="stMetricValue"] > div {
+            font-size: 1.2rem;
+            white-space: normal;
+            overflow-wrap: anywhere;
+            text-overflow: clip;
+        }
         [data-testid="stSidebar"] {min-width: 320px;}
         [data-testid="stSidebar"] .st-key-atlas_limiting_factor_nav {
             margin-left: 1.15rem;
@@ -3878,17 +3885,18 @@ def render_risk(
         pair_scores.loc[pair_scores["bsr"].eq(selected_bsr)].iloc[0]
         if pair_scores is not None else None
     )
-    metric_columns = st.columns(4)
+    metric_columns = st.columns([1, 2.4, 1.25, 1, 1.25])
     metric_columns[0].metric("Selected BSR", selected_bsr)
-    if selected_bsr_name := bsr_name(selected_bsr):
-        metric_columns[0].caption(selected_bsr_name)
-    metric_columns[1].metric(
+    metric_columns[1].container(key="atlas_bsr_name").metric(
+        "BSR Name", bsr_name(selected_bsr) or "Not available",
+    )
+    metric_columns[2].metric(
         pair_score_label or "Overall Risk Score",
         format_score_value(pair_row, "pair_risk_score") if pair_row is not None
         else format_score_value(row, "overall_risk_score"),
         help=map_scale_description if pair_row is not None else score_meaning("overall_risk_score"),
     )
-    metric_columns[2].metric(
+    metric_columns[3].metric(
         "Preliminary Tier", (pair_row if pair_row is not None else row)["preliminary_tier"],
         help=score_meaning("preliminary_tier"),
     )
@@ -3907,7 +3915,7 @@ def render_risk(
             if not selected_domain.empty else "Not available"
         )
         secondary_help = map_title_help or score_meaning(map_metric, map_metric_label)
-    metric_columns[3].metric(
+    metric_columns[4].metric(
         secondary_label, secondary_value, help=secondary_help,
     )
 
@@ -4128,22 +4136,23 @@ def render_fish_use(
         if not selected_map_row.empty
         else np.nan
     )
-    summary_columns = st.columns(3)
+    summary_columns = st.columns([1, 2.4, 1.25, 1.5])
     summary_columns[0].metric("Selected BSR", selected_bsr)
-    if selected_bsr_name := bsr_name(selected_bsr):
-        summary_columns[0].caption(selected_bsr_name)
-    summary_columns[1].metric(
+    summary_columns[1].container(key="atlas_bsr_name").metric(
+        "BSR Name", bsr_name(selected_bsr) or "Not available",
+    )
+    summary_columns[2].metric(
         "Overall Fish Use Score",
         format_score_value(selected_bsr_row, "fish_use_score"),
         help=score_meaning("fish_use_score"),
     )
     if map_level == "Overall":
-        summary_columns[2].metric(
+        summary_columns[3].metric(
             "Highest Risk-Aligned Life Stage",
             selected_bsr_row["highest_risk_species_life_stage"],
         )
     else:
-        summary_columns[2].metric(
+        summary_columns[3].metric(
             map_metric_label,
             (format_score_value(selected_map_row.iloc[0], map_metric)
              if not selected_map_row.empty else "Not available"),
