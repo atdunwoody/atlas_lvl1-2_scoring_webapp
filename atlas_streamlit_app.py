@@ -687,17 +687,6 @@ def configure_page() -> None:
             flex-direction: column;
             justify-content: center;
         }
-        .st-key-atlas_map_notes[data-testid="stVerticalBlock"],
-        .st-key-atlas_map_notes [data-testid="stVerticalBlock"] {
-            row-gap: 0.375rem;
-        }
-        .st-key-atlas_map_notes [data-testid="stCaptionContainer"] {
-            min-height: 1.25rem;
-        }
-        .st-key-atlas_map_notes [data-testid="stCaptionContainer"] p {
-            margin: 0;
-            line-height: 1.35;
-        }
         [data-testid="stSidebar"] {min-width: 320px;}
         [data-testid="stSidebar"] .st-key-atlas_limiting_factor_nav {
             margin-left: 1.15rem;
@@ -3119,11 +3108,11 @@ def render_bsr_identity(selected_bsr: str) -> None:
 
 
 def render_drilldown_map_notes(notes: list[tuple[str, str | None]]) -> None:
-    """Group map captions below the summary with compact, readable spacing."""
+    """Render the map notes with the same line spacing as the chart captions."""
     if notes:
-        with st.container(key="atlas_map_notes", gap="small"):
-            for text, help_text in notes:
-                st.caption(text, help=help_text)
+        caption = "  \n".join(text for text, _ in notes)
+        help_text = "\n\n".join(help_text for _, help_text in notes if help_text)
+        st.caption(caption, help=help_text or None)
 
 
 def build_map_style() -> MapStyle:
