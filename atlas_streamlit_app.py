@@ -3070,11 +3070,16 @@ def add_bsr_labels(
     )
 
 
-def bsr_name_hover(bsr: str) -> str:
+def bsr_name(bsr: str) -> str:
     """Look up the reach name from the existing scoring identifier."""
     identifier = normalized_bsr_id(bsr)
     current_id = CC_LEGACY_TO_CURRENT.get(identifier, identifier)
-    name = BSR_NAMES.get(current_id)
+    return BSR_NAMES.get(current_id, "")
+
+
+def bsr_name_hover(bsr: str) -> str:
+    """Format the reach name for map tooltips."""
+    name = bsr_name(bsr)
     return f"<b>BSR name:</b> {escape(name)}" if name else ""
 
 
@@ -3875,6 +3880,8 @@ def render_risk(
     )
     metric_columns = st.columns(4)
     metric_columns[0].metric("Selected BSR", selected_bsr)
+    if selected_bsr_name := bsr_name(selected_bsr):
+        metric_columns[0].caption(selected_bsr_name)
     metric_columns[1].metric(
         pair_score_label or "Overall Risk Score",
         format_score_value(pair_row, "pair_risk_score") if pair_row is not None
@@ -4123,6 +4130,8 @@ def render_fish_use(
     )
     summary_columns = st.columns(3)
     summary_columns[0].metric("Selected BSR", selected_bsr)
+    if selected_bsr_name := bsr_name(selected_bsr):
+        summary_columns[0].caption(selected_bsr_name)
     summary_columns[1].metric(
         "Overall Fish Use Score",
         format_score_value(selected_bsr_row, "fish_use_score"),
