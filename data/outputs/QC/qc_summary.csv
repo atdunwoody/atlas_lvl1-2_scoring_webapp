@@ -205,4 +205,10 @@ staged output,Input still unchanged: Limiting factor scores.csv,passed
 staged output,Input still unchanged: Population scores.csv,passed
 staged output,Input still unchanged: Vulnerability table.csv,passed
 staged output,Input still unchanged: bsr.gpkg,passed
+staged output,Input ZIP file count,passed
+staged output,Input ZIP matches source: Fish Use Scores.csv,passed
+staged output,Input ZIP matches source: LFAT.csv,passed
+staged output,Input ZIP matches source: Limiting factor scores.csv,passed
+staged output,Input ZIP matches source: Population scores.csv,passed
+staged output,Input ZIP matches source: Vulnerability table.csv,passed
 staged output,Run metadata readback,passed

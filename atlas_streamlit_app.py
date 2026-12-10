@@ -543,6 +543,23 @@ TIER_COLORS = {
     "Not included": EXCLUDED_BSR_FILL_COLOR,
 }
 EXCLUDED_TIER_BSRS = {"UGR8", "UGR08"}
+PROPOSED_OVERALL_TIER_COLORS = {
+    "Tier 1": "#005002",
+    "Tier 2": "#004756",
+    "Tier 3": "#563b25",
+}
+PROPOSED_OVERALL_TIERS = {
+    "Tier 1": (
+        "UGR5", "UGR3", "CC1", "UGR7", "CC6", "UGR17", "CC5", "UGR11",
+        "CC7", "UGR20", "CC2", "UGR15", "UGR9", "UGR19", "UGR6", "UGR14",
+    ),
+    "Tier 2": ("UGR13", "CC4", "UGR18", "UGR1", "UGR16", "UGR4", "CC3", "UGR12"),
+    "Tier 3": ("UGR2", "CC9", "UGR10", "CC8", "UGR8"),
+}
+PROPOSED_OVERALL_TIER_HELP = (
+    "The revised proposal assigns 16 BSRs to Tier 1, eight to Tier 2, and "
+    "five to Tier 3, including UGR8."
+)
 REFERENCE_CATEGORY_COLORS = [
     "#b3dac2",
     "#f4cdb1",
@@ -901,11 +918,13 @@ Bull trout receives weight 2 and each other species receives weight 1.
 The highest observed score for each pair across included BSRs sets that
 pair's 100% reference.
 
-Overall and two-species risk tiers use Jenks natural breaks (one-dimensional
-clustering). The method minimizes variation within up to three score groups
-across both basins while keeping identical scores in the same tier.
-Tier 1 contains the highest scores. UGR8 is excluded, and two-species
-tiers also omit BSRs with zero modeled fish use for both selected species.
+The overall preliminary tier map uses the revised proposed assignments
+across both basins, including UGR8 in Tier 3.
+
+Two-species risk tiers use Jenks natural breaks, which minimize variation
+within up to three score groups while keeping identical scores in the same
+tier. Tier 1 contains the highest scores. Two-species tiers exclude UGR8
+and omit BSRs with zero modeled fish use for both selected species.
 
 ## Level 2 action calculations
 
@@ -2354,6 +2373,22 @@ def add_ranked_thirds(
     return tiered
 
 
+def add_proposed_overall_tiers(bsr: pd.DataFrame) -> pd.DataFrame:
+    """Apply the revised proposed tiers to their designated BSRs."""
+    tier_by_bsr = {
+        reach: tier for tier, reaches in PROPOSED_OVERALL_TIERS.items()
+        for reach in reaches
+    }
+    bsr_ids = bsr["bsr"].map(normalized_bsr_id).str.replace(
+        r"^(UGR|CC)0+(?=\d)", r"\1", regex=True
+    )
+    tiers = bsr_ids.map(tier_by_bsr)
+    return bsr.assign(
+        preliminary_tier=tiers,
+        preliminary_tier_basis="Revised proposed assignments",
+    )
+
+
 def add_preliminary_tiers(
     bsr: pd.DataFrame, score_column: str = "overall_risk_score",
 ) -> pd.DataFrame:
@@ -3199,6 +3234,7 @@ def render_choropleth(
     show_legend: bool = True,
     title_help: str | None = None,
     not_present_bsrs: set[str] | None = None,
+    include_excluded_bsr: bool = False,
     scale_description: str | None = None,
     reference_table: pd.DataFrame | None = None,
     deferred_captions: list[tuple[str, str | None]] | None = None,
@@ -3249,7 +3285,7 @@ def render_choropleth(
     )
     excluded_candidate_mask = map_candidates["bsr"].map(
         normalized_bsr_id
-    ).isin(EXCLUDED_TIER_BSRS)
+    ).isin(EXCLUDED_TIER_BSRS) & (not include_excluded_bsr)
     mapped = map_candidates.loc[
         map_candidates[metric].notna()
         & map_candidates[color_column].notna()
@@ -3272,9 +3308,7 @@ def render_choropleth(
         geometry="geometry",
         crs=geometry.crs,
     )
-    has_excluded = displayed_geometry["bsr"].map(
-        normalized_bsr_id
-    ).isin(EXCLUDED_TIER_BSRS).any()
+    has_excluded = not excluded_candidates.empty
     # Reserve the right margin for the hatch key and the bottom for color scales.
     right_margin = 240 if (has_excluded or has_not_present) and show_legend else 15
     bottom_margin = 15 if categorical else 95
@@ -3453,11 +3487,8 @@ def render_choropleth(
         chart_key,
     )
     add_not_present_bsr_fill(figure, not_present, plot_data)
-    add_excluded_bsr_hatching(
-        figure,
-        displayed_geometry,
-        plot_data,
-    )
+    if has_excluded:
+        add_excluded_bsr_hatching(figure, excluded_candidates, plot_data)
     if isinstance(map_style, dict) and "atlas-nhd" in map_style["sources"]:
         for trace in figure.data:
             if trace.type in {"choroplethmap", "choroplethmapbox"}:
@@ -3721,8 +3752,8 @@ def render_risk(
         tables, double_bull_trout=map_level != "Life Stage"
     )
     st.session_state["atlas_score_source_tables"] = tables
-    # Calculate reference maxima and tiers across both basins before filtering.
-    all_bsr = add_preliminary_tiers(add_observed_risk_maximum(tables["bsr"]))
+    # Attach the overall proposal and reference maxima before filtering.
+    all_bsr = add_proposed_overall_tiers(add_observed_risk_maximum(tables["bsr"]))
     bsr = filter_table(all_bsr, basin)
     life = filter_table(tables["life_stage"], basin)
     limiting = filter_table(tables["limiting_factor"], basin)
@@ -3761,6 +3792,8 @@ def render_risk(
         map_metric_label = map_selection
         map_title = map_selection
         hover_columns = (["preliminary_tier_basis"] if categorical else []) + common_hover
+        if categorical:
+            map_title_help = PROPOSED_OVERALL_TIER_HELP
     elif len(selected_species) == 2:
         pair = (selected_species[0], selected_species[1])
         pair_name = " + ".join(pair)
@@ -3877,7 +3910,11 @@ def render_risk(
             validate="one_to_one",
         )
 
-    tier_colors = TIER_COLORS | {NOT_PRESENT_BSR_LABEL: NOT_PRESENT_BSR_FILL_COLOR}
+    proposed_overall_map = map_level == "Overall" and categorical
+    tier_colors = (
+        PROPOSED_OVERALL_TIER_COLORS if proposed_overall_map
+        else TIER_COLORS | {NOT_PRESENT_BSR_LABEL: NOT_PRESENT_BSR_FILL_COLOR}
+    )
     map_notes: list[tuple[str, str | None]] = []
     render_choropleth(
         geometry,
@@ -3894,6 +3931,7 @@ def render_risk(
         color_discrete_map=tier_colors if categorical else None,
         category_order=TIER_ORDER + [NOT_PRESENT_BSR_LABEL] if categorical else None,
         not_present_bsrs=not_present_bsrs,
+        include_excluded_bsr=proposed_overall_map,
         title_help=map_title_help,
         scale_description=map_scale_description,
         reference_table=map_reference_table,
@@ -3915,7 +3953,10 @@ def render_risk(
     )
     metric_columns[1].metric(
         "Preliminary Tier", (pair_row if pair_row is not None else row)["preliminary_tier"],
-        help=score_meaning("preliminary_tier"),
+        help=(
+            score_meaning("preliminary_tier") if pair_row is not None
+            else PROPOSED_OVERALL_TIER_HELP
+        ),
     )
     if map_level == "Overall" or pair is not None:
         secondary_label = "Overall Fish Use Score"
@@ -4322,6 +4363,56 @@ def render_highest_risk_aligned_life_stage(
     )
 
 
+def render_limiting_factor_comparison(
+    bsr_factors: pd.DataFrame, selected_bsr: str, selected_factor: str,
+) -> None:
+    """Compare condition and risk for every limiting factor in one BSR."""
+    ordered = bsr_factors.sort_values("condition_score")
+    factors = ordered["limiting_factor"].tolist()
+    tick_labels = [
+        f"<b>{escape(factor)}</b>" if factor == selected_factor else escape(factor)
+        for factor in factors
+    ]
+    figure = go.Figure()
+    for field, label in (
+        ("condition_score", "Limiting-Factor Condition Score"),
+        ("risk_score", "Limiting-Factor Risk Score"),
+    ):
+        figure.add_bar(
+            name=label,
+            x=display_percentages(ordered, field),
+            y=factors,
+            orientation="h",
+            text=[format_score_value(row, field) for _, row in ordered.iterrows()],
+            textposition="outside",
+            cliponaxis=False,
+            hovertemplate=f"<b>%{{y}}</b><br>{label}: %{{text}}<extra></extra>",
+        )
+    figure.update_layout(
+        barmode="group",
+        height=max(360, 44 * len(factors) + 110),
+        margin={"r": 110, "t": 12, "l": 10, "b": 72},
+        legend={"orientation": "h", "y": 1.02},
+    )
+    figure.update_yaxes(
+        categoryorder="array", categoryarray=factors,
+        tickmode="array", tickvals=factors, ticktext=tick_labels, automargin=True,
+    )
+    figure.update_xaxes(
+        range=[0, 100], dtick=25, ticksuffix="%",
+        title_text="% of Observed Maximum", automargin=True,
+    )
+    st.subheader(
+        f"{selected_bsr}: limiting-factor condition comparison",
+        help=score_meaning("condition_score"),
+    )
+    st.caption(
+        "Each series uses its own observed maximum across all limiting factors "
+        "and included BSRs. Bar labels show the percentage and raw score."
+    )
+    st.plotly_chart(figure, width="stretch", config={"displaylogo": False})
+
+
 def render_limiting_factors(
     tables: dict[str, pd.DataFrame],
     geometry: gpd.GeoDataFrame,
@@ -4392,25 +4483,14 @@ def render_limiting_factors(
 
     st.subheader("Specific Limiting-Factor Drill-Down")
     st.caption(
-        "Compare conditions in the selected BSR and the species and life-stage "
-        "contributions to the selected factor's risk."
+        "Compare condition and risk in the selected BSR, and see how each "
+        "species and life stage contributes to the selected factor's risk."
     )
 
     left, right = st.columns(2)
-    bsr_factors = limiting.loc[limiting["bsr"].eq(selected_bsr)].copy()
+    bsr_factors = limiting.loc[limiting["bsr"].eq(selected_bsr)]
     with left:
-        horizontal_bar(
-            bsr_factors,
-            "condition_score",
-            "limiting_factor",
-            f"{selected_bsr}: limiting-factor condition comparison",
-            value_label="Limiting-Factor Condition Score",
-            description=(
-                "Shows the degree of degradation for each limiting factor "
-                "in the selected BSR: raw scores range from 0.01 "
-                "(least degraded) to 1 (most degraded)."
-            ),
-        )
+        render_limiting_factor_comparison(bsr_factors, selected_bsr, selected_factor)
 
     biological = grid.loc[
         grid["bsr"].eq(selected_bsr)

@@ -1,9 +1,9 @@
 {
-  "run_id": "20261025T133331Z_f8587660",
-  "created_utc": "2026-10-25T13:33:31.820694+00:00",
-  "framework_version": "2026-09-18.1",
+  "run_id": "20261210T192824Z_d0dc570b",
+  "created_utc": "2026-12-10T19:28:24.945419+00:00",
+  "framework_version": "2026-12-02.1",
   "life_stage_fish_use_normalization": {
-    "run_id": "20261025T133331Z_f8587660",
+    "run_id": "20261210T192824Z_d0dc570b",
     "method": "global maximum across complete fish-use input table",
     "source_field": "LS_corrected_score",
     "source_output_field": "LS_corrected_score_source",
@@ -41,15 +41,15 @@
   "input_files": {
     "fish_use": {
       "file_name": "Fish Use Scores.csv",
-      "sha256": "d172f9e4a0c00f0129ff912e590a2a190be095d2b8edf2f032e53cab7e94cecc"
+      "sha256": "f75477dcd064ee321c325fbd566ff9c913552d4379cdadfc40402c558e5ce548"
     },
     "lfat": {
       "file_name": "LFAT.csv",
-      "sha256": "d24f71894f1ff92e6a06fa499f46ce323086b2a704ead210096de96bdb50d10b"
+      "sha256": "d85eba27a3a7f20726943b20dc5b6d25730c5e0836216daf8016fa70b03ff7ce"
     },
     "limiting_factor": {
       "file_name": "Limiting factor scores.csv",
-      "sha256": "d3bea17c18238b7e32072de49d6d81ca9028d6de9af7fd99aadee98071c9d180"
+      "sha256": "7e42d35fbe2926895ffcc56ad6d5143972f7c57fcbaac8c69dff335e74ed4ace"
     },
     "population": {
       "file_name": "Population scores.csv",
@@ -57,7 +57,7 @@
     },
     "vulnerability": {
       "file_name": "Vulnerability table.csv",
-      "sha256": "f4218b99f14e7c4884e638b01501044c49f55cd4d9d97114715a615da86db893"
+      "sha256": "c00e76e07f352a7821f50a602be5ca99eebc02ac948ac96a4bc7a4e39757a8a4"
     },
     "spatial": {
       "file_name": "bsr.gpkg",
