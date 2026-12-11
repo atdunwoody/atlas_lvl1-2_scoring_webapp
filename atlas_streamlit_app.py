@@ -544,9 +544,9 @@ TIER_COLORS = {
 }
 EXCLUDED_TIER_BSRS = {"UGR8", "UGR08"}
 PROPOSED_OVERALL_TIER_COLORS = {
-    "Tier 1": "#005002",
-    "Tier 2": "#004756",
-    "Tier 3": "#563b25",
+    "Tier 1": "#c2f1c8",
+    "Tier 2": "#caeefb",
+    "Tier 3": "#f6c6ad",
 }
 PROPOSED_OVERALL_TIERS = {
     "Tier 1": (
@@ -3781,16 +3781,16 @@ def render_risk(
     categorical = False
     not_present_bsrs: set[str] = set()
     if map_level == "Overall":
-        map_selection = st.selectbox(
-            "Risk map value",
-            options=["Overall Risk Score", "Overall Preliminary Tiers"],
-            key="risk_overall_map_value",
+        categorical = st.toggle(
+            "Show preliminary tiers",
+            key="risk_overall_show_tiers",
+            help="Turn on to show overall preliminary tiers. Turn off to show the overall risk score.",
         )
-        categorical = map_selection == "Overall Preliminary Tiers"
         map_values = bsr
         map_metric = "preliminary_tier" if categorical else "overall_risk_score"
-        map_metric_label = map_selection
-        map_title = map_selection
+        map_metric_label = map_title = (
+            "Overall Preliminary Tiers" if categorical else "Overall Risk Score"
+        )
         hover_columns = (["preliminary_tier_basis"] if categorical else []) + common_hover
         if categorical:
             map_title_help = PROPOSED_OVERALL_TIER_HELP
@@ -3798,14 +3798,11 @@ def render_risk(
         pair = (selected_species[0], selected_species[1])
         pair_name = " + ".join(pair)
         pair_score_label = f"{pair_name} Risk Score"
-        pair_labels = {"score": pair_score_label, "tiers": f"{pair_name} Preliminary Tiers"}
-        map_selection = st.selectbox(
-            "Risk map value",
-            options=list(pair_labels),
-            format_func=pair_labels.__getitem__,
-            key="risk_pair_map_value",
+        categorical = st.toggle(
+            "Show preliminary tiers",
+            key="risk_pair_show_tiers",
+            help="Turn on to show preliminary tiers for the selected pair. Turn off to show its risk score.",
         )
-        categorical = map_selection == "tiers"
         map_reference_table = summarize_species_pair_risk(
             tables["species_risk"], tables["life_stage"], pair
         )
@@ -3813,7 +3810,9 @@ def render_risk(
         map_values = pair_scores
         not_present_bsrs = set(pair_scores.loc[~pair_scores["pair_present"], "bsr"])
         map_metric = "preliminary_tier" if categorical else "pair_risk_score"
-        map_metric_label = map_title = pair_labels[map_selection]
+        map_metric_label = map_title = (
+            f"{pair_name} Preliminary Tiers" if categorical else pair_score_label
+        )
         hover_columns = (
             ["pair_risk_score", "preliminary_tier_basis"] if categorical else ["preliminary_tier"]
         )
@@ -4390,9 +4389,9 @@ def render_limiting_factor_comparison(
         )
     figure.update_layout(
         barmode="group",
-        height=max(360, 44 * len(factors) + 110),
-        margin={"r": 110, "t": 12, "l": 10, "b": 72},
-        legend={"orientation": "h", "y": 1.02},
+        height=max(408, 44 * len(factors) + 158),
+        margin={"r": 110, "t": 60, "l": 10, "b": 72},
+        legend={"orientation": "h", "y": 1.02, "yanchor": "bottom"},
     )
     figure.update_yaxes(
         categoryorder="array", categoryarray=factors,
