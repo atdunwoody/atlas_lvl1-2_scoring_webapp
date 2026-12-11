@@ -148,9 +148,9 @@ calculation,life stage risk equals pathway sum,passed
 calculation,species risk equals pathway sum,passed
 calculation,limiting factor risk equals pathway sum,passed
 calculation,Source and normalized fish-use fields preserved,passed
-calculation,Overall BSR risk equals life stage risk sum,passed
-calculation,Overall BSR risk equals species risk sum,passed
-calculation,Overall BSR risk equals limiting factor risk sum,passed
+calculation,Overall BSR risk equals life stage risk sum plus extra Bull Trout risk,passed
+calculation,Overall BSR risk equals species risk sum plus extra Bull Trout risk,passed
+calculation,Overall BSR risk equals limiting factor risk sum plus extra Bull Trout risk,passed
 calculation,BSR summary coverage,passed
 calculation,One summary row per BSR,passed
 calculation,Complete action-component coverage,passed

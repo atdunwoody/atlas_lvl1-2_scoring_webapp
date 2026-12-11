@@ -878,11 +878,11 @@ The Highest Priority Limiting Factor is the limiting factor with the largest Lim
 
 The aggregate Overall Risk Score is not a direct input to Level 2; Level 2 uses the individual limiting-factor risk scores that also contribute to Overall Risk.
 
-Before bull trout weighting, the source Overall Risk Score can be calculated equivalently by summing all Life-Stage Risk Scores or all 15 Limiting-Factor Risk Scores:
+The unweighted risk total is the sum of all Life-Stage Risk Scores or all 15 Limiting-Factor Risk Scores:
 
 $$
 \begin{aligned}
-\text{Overall Risk Score}
+\text{Unweighted risk total}
 &=
 \sum_{\substack{\text{all species and}\\\text{life stages}}}
 \left(
@@ -896,10 +896,9 @@ $$
 \end{aligned}
 $$
 
-The Overall and Species Risk maps always apply bull trout doubling.
-Bull Trout Species Risk is 2 times the sum
-of its original Life-Stage Risk Scores. Overall Risk sums the adjusted bull
-trout species total and the original Chinook and Steelhead species totals.
+The saved Overall Risk Score includes the Bull Trout contribution twice and
+the Chinook and Steelhead contributions once. The Species Risk map also
+shows Bull Trout Species Risk as twice the sum of its life-stage scores.
 Individual life-stage scores, limiting-factor scores, their display maxima,
 and highest-priority life-stage and limiting-factor indicators retain their
 original values. Species and overall observed maxima are recalculated, and
@@ -908,7 +907,6 @@ separate maximum for each species, so doubling the bull trout species total
 does not change the relative shading of its Species Risk map. The overall
 total includes the additional bull trout species
 contribution; the life-stage and limiting-factor charts show the original
-scores. The separate Life Stage Risk map and other app pages retain the source
 scores.
 
 ### Two-species risk and risk tiers
@@ -1645,25 +1643,22 @@ def risk_map_tables(
     result["species_risk"] = summarize_species_risk(
         tables["life_stage"], double_bull_trout=True
     )
-    # Overall risk sums the adjusted species totals, with their adjusted ceilings.
-    totals = result["species_risk"].groupby("bsr", as_index=False)[
+    # Reconcile the saved score with the weighted species totals.
+    ceiling = maximum_column("overall_risk_score")
+    totals = result["species_risk"].groupby("bsr")[
         ["species_risk_score", maximum_column("species_risk_score")]
-    ].sum().rename(columns={
-        "species_risk_score": "overall_risk_score",
-        maximum_column("species_risk_score"): maximum_column("overall_risk_score"),
-    })
-    result["bsr"] = tables["bsr"].drop(columns=[
-        "overall_risk_score", maximum_column("overall_risk_score")
-    ]).merge(totals, on="bsr", how="left", validate="one_to_one")
-    bsr = result["bsr"]
-
-    if "risk_balance_difference" in bsr:
-        # The adjusted overall total includes an extra bull trout contribution;
-        # the unchanged limiting-factor totals continue to describe source risk.
-        factor_totals = result["limiting_factor"].groupby("bsr")["risk_score"].sum()
-        bsr["risk_balance_difference"] = (
-            bsr["overall_risk_score"] - bsr["bsr"].map(factor_totals)
-        )
+    ].sum()
+    bsr = tables["bsr"].copy()
+    weighted = bsr["bsr"].map(totals["species_risk_score"])
+    saved = pd.to_numeric(bsr["overall_risk_score"], errors="coerce")
+    if not np.allclose(saved, weighted, rtol=1e-9, atol=1e-12):
+        # Older exports contain the unweighted sum.
+        unweighted = bsr["bsr"].map(tables["life_stage"].groupby("bsr")["risk_score"].sum())
+        if not np.allclose(saved, unweighted, rtol=1e-9, atol=1e-12):
+            raise ValueError("Saved Overall Risk Scores do not reconcile with species risk.")
+        bsr["overall_risk_score"] = weighted
+    bsr[ceiling] = bsr["bsr"].map(totals[maximum_column("species_risk_score")])
+    result["bsr"] = bsr
 
     maximum = observed_included_maximum(bsr, "overall_risk_score")
     bsr[observed_maximum_column("overall_risk_score")] = maximum

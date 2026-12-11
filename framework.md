@@ -56,9 +56,9 @@ $$\text{species risk} = \sum_{\text{life stages of the species}} \text{life-stag
 
 $$\text{limiting-factor risk} = \sum_{\text{all species and life stages}} \text{risk component}$$
 
-$$\text{overall BSR risk} = \sum_{\text{all species and life stages}} \text{life-stage risk} = \sum_{\text{15 limiting factors}} \text{limiting-factor risk}$$
+$$\text{unweighted BSR risk} = \sum_{\text{all species and life stages}} \text{life-stage risk} = \sum_{\text{15 limiting factors}} \text{limiting-factor risk}$$
 
-The notebook stores pathway values as `risk_component`, the grouped life-stage, species, and limiting-factor values as `risk_score`, and the BSR total as `overall_risk_score`. All grouping routes must give the same BSR total. A pathway with zero life-stage fish use has zero risk. Aggregate scores can exceed 1 and are relative indices, not probabilities.
+The notebook stores pathway values as `risk_component`, the grouped life-stage, species, and limiting-factor values as `risk_score`, and the BSR total as `overall_risk_score`. All grouping routes reconcile to the same unweighted BSR total. The published overall score adds one more Bull Trout species risk contribution. A pathway with zero life-stage fish use has zero risk. Aggregate scores can exceed 1 and are relative indices, not probabilities.
 
 Within each BSR, life-stage, species, and limiting-factor scores receive dense ranks. The BSR summary retains the leading life-stage and limiting-factor labels and their tie counts. If all scores are zero, tied leading labels indicate a zero-score tie.
 

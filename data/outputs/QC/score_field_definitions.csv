@@ -6,7 +6,7 @@ fish_use / life_stage / species,species_aggregate_score,Species Fish Use Score,U
 fish_use / bsr,fish_use_score,Overall Fish Use Score,"Input fish_use_score_decimal, unchanged; 0–1; context only."
 limiting_factor / grid,condition_score,Limiting-Factor Impairment Score,Raw 1–5 mapped to 0.01–1; assumes higher raw values indicate greater impairment.
 population / life_stage / grid,population_priority,Life-Stage Population Priority,Within basin/species weight; source rounding retained; no explicit between-species multiplier.
-bsr,overall_risk_score,Overall Risk Score,"Sum of population-weighted pathway contributions; relative index, not a probability."
+bsr,overall_risk_score,Overall Risk Score,"Sum of population-weighted pathway contributions, counting Bull Trout risk twice; relative index."
 action,action_benefit_score,Action Benefit Score,Sum of limiting-factor risk × action relationship weight for one action; alignment index.
 bsr,highest_action_benefit_score,Highest Action Benefit Score,Largest action-specific alignment score within a BSR.
 bsr / fish_use / grid,bsr_crosswalk_status,Source BSR Crosswalk Status,"Original source status preserved, including provisional_positional."

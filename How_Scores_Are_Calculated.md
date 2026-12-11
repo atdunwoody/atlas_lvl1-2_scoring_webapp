@@ -124,11 +124,11 @@ The **Highest Priority Limiting Factor** is the limiting factor with the largest
 
 ### Overall BSR risk score
 
-The Overall Risk Score can be calculated equivalently by summing either all Life-Stage Risk Scores or all 15 Limiting-Factor Risk Scores:
+The unweighted risk total can be calculated by summing either all Life-Stage Risk Scores or all 15 Limiting-Factor Risk Scores. The published Overall Risk Score adds one more Bull Trout species risk contribution to that total.
 
 $$
 \begin{aligned}
-\text{Overall Risk Score}
+\text{Unweighted risk total}
 &=
 \sum_{\substack{\text{all species and}\\\text{life stages}}}
 \left(
